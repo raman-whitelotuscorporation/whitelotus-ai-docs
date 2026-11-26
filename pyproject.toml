@@ -1,0 +1,11 @@
+[project]
+name = "docs"
+version = "0.1.0"
+description = "WhiteLotusAI documentation"
+requires-python = ">=3.12"
+dependencies = [
+    "zensical",
+]
+
+[tool.uv]
+package = false

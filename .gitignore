@@ -1,0 +1,80 @@
+# ==============================
+
+# Documentation
+
+# ==============================
+ 
+# Keep docs/ tracked in Git
+
+# Do not ignore *.md, *.pdf, *.docx or *.xlsx globally
+ 
+# Temporary documentation files
+
+.DS_Store
+
+**/.DS_Store
+
+*.tmp
+
+*.bak
+
+*.swp
+
+~$*
+ 
+# Generated documentation output
+
+docs/_build/
+
+docs/site/
+
+docs/.cache/
+ 
+# ==============================
+
+# Database backups
+
+# ==============================
+ 
+backups/
+
+*.dump
+
+*.backup
+ 
+# ==============================
+
+# Environment and secrets
+
+# ==============================
+ 
+.env
+
+.env.*
+
+!.env.example
+ 
+# ==============================
+
+# Python generated files
+
+# ==============================
+ 
+__pycache__/
+
+*.py[cod]
+
+.pytest_cache/
+
+.mypy_cache/
+ 
+# ==============================
+
+# IDE files
+
+# ==============================
+ 
+.vscode/
+
+.idea/
+ 

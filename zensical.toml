@@ -1,0 +1,167 @@
+[project]
+site_name = "WhiteLotusAI Documentation"
+site_description = "Official product and engineering documentation for WhiteLotusAI"
+site_author = "WhiteLotusAI Engineering"
+site_url = "https://54.81.1.130.nip.io/docs/"
+docs_dir = "docs"
+site_dir = "site"
+
+extra_css = [
+  "stylesheets/extra.css",
+]
+
+nav = [
+  { "Home" = "index.md" },
+
+  { "Product" = [
+    { "Overview" = "product/overview.md" },
+    { "Features" = "product/features.md" },
+    { "Requirements" = "product/requirements.md" },
+    { "Roadmap" = "product/roadmap.md" },
+  ] },
+
+  { "Architecture" = [
+    { "Overview" = "architecture/overview.md" },
+    { "System Design" = "architecture/system-design.md" },
+    { "Flow Diagram" = "architecture/flow-diagram.md" },
+    { "Data Flow" = "architecture/data-flow.md" },
+    { "Database" = "architecture/database.md" },
+  ] },
+
+  { "Development" = [
+    { "Engineering" = [
+      { "Setup" = "engineering/setup.md" },
+      { "Repository Structure" = "engineering/repository-structure.md" },
+      { "Configuration" = "engineering/configuration.md" },
+      { "Coding Standards" = "engineering/coding-standards.md" },
+    ] },
+    { "API Reference" = [
+      { "Overview" = "api/overview.md" },
+      { "Authentication & Authorization" = "api/authentication.md" },
+      { "Endpoint Inventory" = "api/endpoints.md" },
+      { "Error Handling" = "api/errors.md" },
+      { "Rate Limits" = "api/rate-limits.md" },
+      { "Request & Response Schemas" = "api/schemas.md" },
+    ] },
+    { "Security" = [
+      { "Overview" = "security/overview.md" },
+      { "Read-Only Integration Policy" = "security/read-only-integration-policy.md" },
+      { "Threat Model" = "security/threat-model.md" },
+    ] },
+    { "Quality Assurance" = [
+      { "Test Strategy" = "testing/strategy.md" },
+      { "Test Cases" = "testing/test-cases.md" },
+      { "Test Inventory" = "testing/test-inventory.md" },
+      { "Read-Only Integration Test Plan" = "testing/read-only-integration-test-plan.md" },
+    ] },
+    { "Governance" = [
+      { "Documentation Standards" = "governance/documentation-standards.md" },
+      { "Change Management" = "governance/change-management.md" },
+      { "Documentation Quality Audit" = "governance/documentation-audit.md" },
+    ] },
+    { "Troubleshooting" = "troubleshooting/common-issues.md" },
+    { "Release Notes" = "releases/changelog.md" },
+  ] },
+
+  { "Integrations" = [
+    { "Overview" = "integrations/overview.md" },
+    { "Google Gmail" = "integrations/gmail.md" },
+    { "Google Calendar" = "integrations/google-calendar.md" },
+    { "Microsoft Teams" = "integrations/microsoft-teams.md" },
+    { "Jira" = "integrations/jira.md" },
+    { "Google Drive" = "integrations/google-drive.md" },
+    { "Slack" = "integrations/slack.md" },
+    { "Capability Matrix" = "integrations/capability-matrix.md" },
+  ] },
+
+  { "Operations" = [
+    { "Deployment" = [
+      { "Overview" = "deployment/overview.md" },
+      { "Docker" = "deployment/docker.md" },
+      { "AWS" = "deployment/aws.md" },
+      { "Release Readiness" = "deployment/release-readiness.md" },
+    ] },
+    { "Monitoring" = "operations/monitoring.md" },
+    { "Backup and Recovery" = "operations/backup-recovery.md" },
+    { "Incident Response" = "operations/incident-response.md" },
+  ] },
+]
+
+[project.theme]
+variant = "classic"
+language = "en"
+logo = "assets/whitelotusai-favicon.png"
+favicon = "assets/whitelotusai-favicon.ico"
+
+features = [
+  "navigation.instant",
+  "navigation.tracking",
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.path",
+  "navigation.top",
+  "navigation.expand",
+  "navigation.footer",
+  "search.suggest",
+  "search.highlight",
+  "content.code.copy",
+  "content.code.annotate",
+]
+
+# Light mode: Platinum and Lotus Purple
+[[project.theme.palette]]
+scheme = "default"
+primary = "deep-purple"
+accent = "deep-purple"
+
+[project.theme.palette.toggle]
+icon = "material/weather-night"
+name = "Switch to dark mode"
+
+# Dark mode: Midnight Onyx and Soft Lavender
+[[project.theme.palette]]
+scheme = "slate"
+primary = "black"
+accent = "deep-purple"
+
+[project.theme.palette.toggle]
+icon = "material/weather-sunny"
+name = "Switch to light mode"
+
+[project.plugins.search]
+
+[project.extra]
+generator = false
+
+[[project.extra.social]]
+icon = "fontawesome/brands/gitlab"
+link = "https://gitlab.com/sunilkunkekar/whitelotus_ai/-/tree/e3919418877a8a2db07b17523fe54d01394e4a44/"
+
+[project.markdown_extensions]
+tables = {}
+def_list = {}
+attr_list = {}
+md_in_html = {}
+footnotes = {}
+admonition = {}
+"pymdownx.details" = {}
+"pymdownx.inlinehilite" = {}
+"pymdownx.emoji" = { emoji_index = "zensical.extensions.emoji.twemoji", emoji_generator = "zensical.extensions.emoji.to_svg" }
+
+[project.markdown_extensions.toc]
+permalink = true
+toc_depth = 0
+
+[project.markdown_extensions.pymdownx.highlight]
+anchor_linenums = true
+
+[project.markdown_extensions.pymdownx.tabbed]
+alternate_style = true
+
+[project.markdown_extensions.pymdownx.tasklist]
+custom_checkbox = true
+
+[project.markdown_extensions.pymdownx.superfences]
+custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]

@@ -20,330 +20,238 @@ This document describes the database-related infrastructure identified in the Wh
 
 ## 1. Purpose and Scope
 
-WhiteLotusAI uses several infrastructure components that have different responsibilities. PostgreSQL provides a relational database platform, pgvector adds vector-search capabilities to PostgreSQL, Redis supports API rate limiting, and RabbitMQ provides message-driven communication.
+WhiteLotusAI uses PostgreSQL for relational application records and pgvector-backed document chunks, Redis for rate limiting, expiring Chat memory, retrieval/provider caches, and short-lived OAuth state, and RabbitMQ for service messaging. These components have distinct responsibilities; Redis and RabbitMQ are not substitutes for the durable relational and vector data stores.
 
-The current source-inspected baseline establishes that:
+The inspected source establishes the following implementation facts:
 
-- Docker Compose configures PostgreSQL using the `pgvector/pgvector:pg16` image.
-- Docker Compose includes Redis 7 and RabbitMQ 3.13.
-- The REST API gateway initializes a Redis-backed rate limiter.
-- The RAG worker initializes an embedding model and vector-store pool before starting its RabbitMQ listener.
-- RAG handler registration includes modules for ingestion, search, document listing, deletion, context, and publishing.
+- SQLAlchemy models in `sharedlib/sharedlib/db/models.py` define users, organizations, memberships, invitations, chat sessions and messages, pending actions, conversation summaries, user memories and settings, OAuth tokens, plugin permissions and connections, tool audit records, webhook events, and documents.
+- `user/` and `session/` contain Alembic migration histories. The migration directories are separate and must be applied in their intended order.
+- The RAG worker creates/uses a pgvector table configured by `PGVECTOR_TABLE`, creates the `vector` and `pg_trgm` extensions, and creates vector and lookup indexes.
+- RAG uses FastEmbed with the configured `EMBED_MODEL` and `EMBED_DIM`.
+- Redis supports the REST API rate limiter, Chat's versioned expiring memory, RAG retrieval caching, Integrations response caching and temporary OAuth state. Durable user memories and conversation summaries are stored in PostgreSQL models.
+- RabbitMQ carries request/reply and worker messages; it is transport, not the system-of-record for the relational entities above.
 
-The following details remain subject to further verification:
-
-- The complete relational schema and ORM model inventory.
-- The migration framework and migration history.
-- The actual persistence destinations of individual services.
-- The vector-store implementation and its relationship to PostgreSQL.
-- Database constraints, indexes, access permissions, and operational recovery procedures.
+This is a source-derived implementation inventory. Backup, restore, production retention, and end-to-end recovery remain operational verification tasks.
 
 ## 2. Database Infrastructure
 
 ### 2.1 PostgreSQL and pgvector
 
-The configured PostgreSQL container uses the following image:
+The Compose database image is `pgvector/pgvector:pg16`. The application configures relational database access for the User and Session services and configures a separate RAG vector-store connection through `PGVECTOR_DSN`.
 
-```yaml
-image: pgvector/pgvector:pg16
-```
-
-This image provides PostgreSQL 16 with pgvector support. Its presence establishes the configured database capability, but does not prove that the pgvector extension has been enabled in the running database or that the application's vector data is stored there.
-
-**Responsibilities and verification requirements**
-
-| Area | Current understanding | Verification required |
+| Area | Current implementation | Evidence boundary |
 |---|---|---|
-| Relational storage | PostgreSQL is configured in Docker Compose. | Identify database consumers and persisted entities. |
-| Vector capabilities | The configured image supports pgvector. | Confirm extension initialization and actual vector usage. |
-| Schema | Not fully established. | Inspect SQL, ORM models, and migration files. |
-| Indexing | Not established. | Identify actual indexes and query plans. |
-| Connectivity | Configuration exists. | Verify service-specific connection targets and credentials. |
-| Operations | Production procedures are not established. | Inspect backup, restore, migration, and monitoring configuration. |
+| Relational model | SQLAlchemy models in `sharedlib/sharedlib/db/models.py` | Model declarations are present; production schema state still requires migration/runtime verification. |
+| Relational migrations | Alembic histories under `user/` and `session/` | Migration files and their order are source-inspectable. |
+| Vector extension | RAG initialization issues `CREATE EXTENSION IF NOT EXISTS vector` and `pg_trgm` | Runtime permissions and successful initialization depend on the target database. |
+| Vector table | `PGVECTOR_TABLE`, default `document_chunks` | Table creation and columns are defined by the RAG vector-store implementation. |
+| Embeddings | FastEmbed; `EMBED_MODEL`, default `BAAI/bge-small-en-v1.5`; `EMBED_DIM`, default `384` | Verify that a changed model produces the configured dimension before deployment. |
+| Indexes | HNSW cosine index and document/user lookup indexes are created by RAG initialization | Runtime index presence and query plans still require inspection. |
 
-!!! warning "Image support is not schema evidence"
+!!! note "Relational and vector persistence are distinct"
 
-    Do not document a vector column, embedding dimension, vector index, or similarity operator as implemented until the corresponding database initialization, schema, or query code has been inspected.
+    The ORM model inventory does not replace the RAG vector table. Document metadata and processing state are represented by the relational model; chunk text, embedding vectors, page references, and chunk metadata are stored by the configured vector table.
 
 ### 2.2 Redis
 
-The local Docker Compose configuration includes Redis 7. The REST API gateway initializes a Redis-backed rate limiter during startup.
+Redis is used for more than API rate limiting.
 
-This confirms Redis's role in API rate limiting. Additional uses, such as caching, session storage, or application-state persistence, should only be documented when supported by the relevant implementation.
+| Usage | Implementation detail | Persistence meaning |
+|---|---|---|
+| REST API rate limiting | The gateway initializes the Redis-backed limiter. | Operational rate-limit state; not a relational system of record. |
+| Chat memory state | Versioned Redis keys, compare-and-set updates through Lua, a configured TTL, and a bounded ledger. | Expiring working memory; not the durable user-memory store. |
+| RAG retrieval cache | The retriever uses Redis for cached retrieval results when available. | Recomputable cache; pgvector remains the document-chunk and embedding store. |
+| Integrations cache | Provider/integration handlers cache selected API responses in Redis with a configured TTL. | Recomputable provider-response cache. |
+| OAuth and short-lived token state | Integrations stores OAuth state and short-lived opaque-code/token mappings in Redis with expiry and get-and-delete operations. | Temporary flow state; not durable OAuth token storage. |
+| Durable conversation summaries | SQLAlchemy `ConversationSummary` model. | Persisted in PostgreSQL, not Redis. |
+| User memories and settings | `UserMemory` and `UserMemorySetting` ORM models (`user_memories`, `user_memory_settings`). | Persisted in PostgreSQL with tenant/user scope; the model class is singular `UserMemorySetting`. |
 
-| Attribute | Current baseline |
-|---|---|
-| Component | Redis |
-| Configured image version | Redis 7 |
-| Confirmed application usage | REST API rate limiting |
-| Other persistence responsibilities | Not yet established |
-| Production durability and recovery | Requires verification |
-
-Redis should not automatically be classified as the primary database for users, sessions, conversations, or documents.
+The Chat setting `MEMORY_TTL` controls the Redis memory-state lifetime; the default in source is seven days. The memory ledger is bounded by a configured maximum entry count. Confirm active values from the deployed environment rather than assuming source defaults.
 
 ### 2.3 RabbitMQ
 
-Docker Compose includes RabbitMQ 3.13 with the management image. RabbitMQ is a message broker, not a relational database.
+RabbitMQ is the asynchronous transport between the REST API gateway, Chat, Integrations, and the User, Session, and RAG worker consumers. Source settings define service exchanges and queues, including `wl_rest_api_exchange`, `wl_user_exchange`, `wl_session_exchange`, `wl_chat_exchange`, `wl_rag_exchange`, and `wl_integrations_exchange`.
 
-It supports the inspected message-driven communication patterns involving the REST API, Chat, Integrations, and worker components.
-
-| Attribute | Current baseline |
-|---|---|
-| Component | RabbitMQ |
-| Configured image version | RabbitMQ 3.13 management image |
-| Primary role | Message-driven service communication |
-| Queue and exchange definitions | Document in messaging architecture |
-| Message persistence and delivery guarantees | Require configuration and code verification |
-
-Queue definitions, exchanges, routing keys, acknowledgements, and temporary reply queues belong in the messaging architecture documentation rather than the relational schema reference.
+The shared communication layer uses request/reply correlation identifiers and reply queues. Delivery guarantees must still be assessed from queue declarations, acknowledgements, retry behavior, idempotency, and timeout handling; robust connections alone do not prove exactly-once processing.
 
 ## 3. Logical Infrastructure View
 
-The following diagram separates the infrastructure components from the application behaviors that have been observed. The dashed relationship represents an unresolved implementation detail, not a confirmed database connection.
+The following diagram shows the verified persistence and messaging responsibilities. A worker-to-store line represents a code-level storage dependency, not a claim that production credentials, network access, or recovery have been validated.
 
 ```mermaid
-%%{init: {
-  "flowchart": {
-    "htmlLabels": true,
-    "nodeSpacing": 50,
-    "rankSpacing": 65,
-    "useMaxWidth": true
-  },
-  "themeVariables": {
-    "fontSize": "18px",
-    "lineColor": "#9CA3AF"
-  }
-}}%%
-
 flowchart TB
-    subgraph Application["Application Components"]
-        direction TB
-        Gateway["REST API\n Gateway"]
-        Chat["Chat\n Service"]
-        Integrations["Integrations\n Service"]
-        Workers["Message\n Driven\n Workers"]
-        RAG["RAG\n Worker"]
-    end
+    API["REST API gateway"]
+    Chat["Chat service"]
+    Integrations["Integrations service"]
+    User["User worker"]
+    Session["Session worker"]
+    RAG["RAG worker"]
+    MQ[["RabbitMQ exchanges and queues"]]
+    PG[("PostgreSQL relational records")]
+    VEC[("pgvector document_chunks")]
+    Redis[("Redis rate limits, caches, OAuth state, Chat memory")]
 
-    subgraph Infrastructure["Configured Infrastructure"]
-        direction TB
-        Redis[("Redis 7")]
-        RabbitMQ[["RabbitMQ 3.13"]]
-        PostgreSQL[("PostgreSQL-16\n pgvector\n enabled\n image")]
-        VectorStore["Vector-Store\n Pool"]
-    end
-
-    Gateway -->|"Rate limiting"| Redis
-    Gateway -.->|"Message-driven\n communication"| RabbitMQ
-    Chat -.->|"Message-driven\n communication"| RabbitMQ
-    Integrations -.->|"Message-driven\n communication"| RabbitMQ
-    Workers -.->|"Consumes\n and\n processes messages"| RabbitMQ
-    RAG -->|"Initializes\n vector-store\n pool"| VectorStore
-    VectorStore -.->|"Backend\n and\n persistence path\n to verify"| PostgreSQL
-
-    %% Pastel fills with category-specific colored outlines.
-
-    classDef gateway fill:#E8F0FE,stroke:#2563EB,stroke-width:1.5px,color:#23345B
-    classDef application fill:#EDE9FE,stroke:#7C3AED,stroke-width:1.5px,color:#3B267A
-    classDef processing fill:#E0F7FA,stroke:#0891B2,stroke-width:1.5px,color:#164E63
-    classDef messaging fill:#FFF2CC,stroke:#D97706,stroke-width:1.5px,color:#7C3E00
-    classDef database fill:#DDF5E5,stroke:#059669,stroke-width:1.5px,color:#16452B
-    classDef pending fill:#F1F5F9,stroke:#64748B,stroke-width:1.5px,stroke-dasharray:5 3,color:#334155
-
-    class Gateway gateway
-    class Chat,Integrations application
-    class Workers,RAG processing
-    class RabbitMQ messaging
-    class Redis database
-    class PostgreSQL,VectorStore pending
-
-    %% Transparent containers preserve the active theme background.
-
-    style Application fill:transparent,stroke:#7C3AED,stroke-width:1.5px,color:inherit
-    style Infrastructure fill:transparent,stroke:#64748B,stroke-width:1.5px,color:inherit
-
-    %% Neutral connectors remain legible across themes.
-
-    linkStyle default stroke:#9CA3AF,stroke-width:1.3px
+    API <--> MQ
+    Chat <--> MQ
+    Integrations <--> MQ
+    User <--> MQ
+    Session <--> MQ
+    RAG <--> MQ
+    User --> PG
+    Session --> PG
+    RAG --> VEC
+    API --> Redis
+    Chat --> Redis
+    Integrations --> Redis
+    RAG --> Redis
+    VEC --> PG
 ```
 
-!!! note "How to interpret the diagram"
-
-    - The Redis rate-limiting relationship and RAG initialization sequence are supported by the inspected baseline.
-    - RabbitMQ is configured for the observed message-driven architecture.
-    - The diagram does not establish that every application component connects directly to every infrastructure service.
-    - The RAG vector-store pool's actual persistence backend remains to be verified.
-
-For a complete view of service communication, consult [:material-pencil-ruler: System Design](system-design.md) and [:material-swap-horizontal-bold: Data Flow](data-flow.md).
+The vector table resides in PostgreSQL through pgvector. Relational model ownership is shared across the User and Session service packages; inspect the model and migration source before assigning exclusive service ownership to an individual table.
 
 ## 4. Component Inventory
 
-| Component | Observed configuration or usage | Verification status |
+| Component | Current source evidence | Verification status |
 |---|---|---|
-| PostgreSQL | `pgvector/pgvector:pg16` image in Docker Compose | Image configuration confirmed; schema pending |
-| pgvector | Supported by the configured PostgreSQL image | Capability confirmed; extension initialization and actual usage pending |
-| Redis | Redis 7 container; REST API rate limiter | Configuration and rate-limiter usage confirmed |
-| RabbitMQ | RabbitMQ 3.13 management image | Configuration and messaging role confirmed |
-| RAG vector-store pool | Initialized during RAG worker startup | Initialization confirmed; implementation and persistence backend pending |
-| ORM models | Complete inventory not yet established | Source inspection required |
-| Database migrations | Framework and migration history not yet established | Source inspection required |
-| Database relationships | Foreign keys and entity relationships not yet established | Schema and model inspection required |
+| PostgreSQL | `pgvector/pgvector:pg16`; relational model and migration code exist | Source implementation confirmed; deployed schema and restore path require runtime evidence. |
+| SQLAlchemy models | `sharedlib/sharedlib/db/models.py` | Model inventory confirmed. |
+| User migrations | `user/package/app/alembic/versions/` | Seven Alembic revision files are present; deployed revision requires database inspection. |
+| Session migrations | `session/package/app/alembic/versions/` | Nineteen Alembic revision files are present; deployed revision requires database inspection. |
+| pgvector | RAG initializes `vector` and `pg_trgm`, creates the configured vector table and indexes | Source setup confirmed; deployed database initialization remains to verify. |
+| FastEmbed | Configured by `EMBED_MODEL` and `EMBED_DIM` | Source defaults confirmed; actual model availability/download and dimension compatibility require runtime validation. |
+| Redis | Rate limiting, Chat expiring memory, RAG retrieval cache, Integrations response cache, and short-lived OAuth state | Source call sites confirmed; production persistence, expiry, and failure behavior require verification. |
+| RabbitMQ | Request/reply and worker queues/exchanges | Source configuration confirmed; delivery/recovery guarantees require tests. |
+| Optional object storage | S3 upload path is conditional on S3 configuration | Not enabled by default; verify deployment bucket and upload lifecycle before assuming object persistence. |
 
 ## 5. Logical Data Ownership
 
-Database ownership must be derived from actual persistence code, not inferred from the name or purpose of a service.
+The following table summarizes the model responsibilities visible in `sharedlib/sharedlib/db/models.py`. It describes model families, not a complete entity-relationship contract.
 
-The following table identifies responsibilities and the evidence needed to establish their persistence behavior.
-
-| Component | Known responsibility | Outstanding database questions |
+| Model/table family | Stored information | Primary boundary |
 |---|---|---|
-| User worker | Processes user-related messages; checks encryption-key configuration during startup | User tables, credential storage, encryption, and persistence methods |
-| Session worker | Processes session-related messages | Session schema, history persistence, retention, and relationships |
-| RAG worker | Processes retrieval and document-related messages; initializes a vector-store pool | Document and chunk schema, embedding storage, metadata, and persistence operations |
-| Chat service | Provides chat-related APIs and agent functionality | Whether conversations or chat history are persisted, and where |
-| Integrations service | Provides integration, webhook, MCP, and OAuth-related functionality | Integration metadata and OAuth token storage destination |
-| REST API gateway | Handles API requests and initializes rate limiting | Any direct database access beyond the observed Redis usage |
+| `users`, `organizations`, `organization_memberships`, `organization_invitations` | Accounts, organizations, roles, memberships, invitations | User identity and tenant membership. |
+| `chat_sessions`, `chat_messages` | Sessions and conversation messages | Session history and ownership. |
+| `conversation_summaries` | Session/user/tenant-scoped summaries and memory snapshot data | Durable conversation context. |
+| `user_memories`, `user_memory_settings` | Categorized user memory, source, and enabled state | Durable user memory, separate from vector embeddings. |
+| `pending_actions` | `PendingActionRecord` stores `pending`, `approved`, `executing`, `executed`, `cancelled`, `expired`, `failed`, or `unknown` status, exact arguments, payload hash, idempotency key, resolved entities, provenance, and expiry | Tenant/user/session-scoped approval and write-operation lifecycle. |
+| `oauth_tokens` | Provider tokens, including encrypted token fields | OAuth credential persistence; token encryption uses the configured Fernet key. |
+| `plugin_permissions`, `plugin_connections` | Per-user/tenant tool permission and connection state | Plugin authorization and connection metadata. |
+| `tool_audit_log` | Tool execution/audit events | Security and execution traceability. |
+| `webhook_events` | Provider webhook event records | Webhook processing and deduplication context. |
+| `documents` | Uploaded document metadata and processing status | Document lifecycle (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`). |
 
-!!! warning "Ownership is not yet equivalent to database isolation"
-
-    This inventory does not imply that each service owns a separate database, schema, or connection pool. The actual database topology, service permissions, transaction boundaries, and persistence ownership remain to be verified.
+Foreign-key behavior, cascades, indexes, and tenant constraints must be taken from the model definitions and migrations, not inferred from this summary.
 
 ## 6. RAG and Vector Storage
 
 ### 6.1 Observed initialization lifecycle
 
-The inspected RAG worker performs the following sequence before processing messages:
+The RAG worker performs the following source-defined sequence before it consumes messages:
 
-1. Initializes the embedding model.
-2. Initializes the vector-store pool.
-3. Logs that the worker is ready.
-4. Starts consuming messages from the configured RAG exchange and queue.
-5. Closes the search cache and vector-store pool during shutdown.
+1. Initialize the FastEmbed embedding model.
+2. Create the pgvector database pool and initialize the configured vector table and required extensions/indexes.
+3. Register/prepare RAG handlers and log readiness.
+4. Start consuming the configured RAG exchange and queue.
+5. Close the search cache and vector-store pool during shutdown.
 
-This establishes a dependency on initialized embedding and vector-store components before message processing begins.
-
-It does not, by itself, establish the database schema, vector persistence backend, or behavior following an interrupted operation.
+The vector-store settings include `PGVECTOR_DSN`, `PGVECTOR_TABLE`, `EMBED_MODEL`, `EMBED_DIM`, and `EMBED_BATCH_SIZE`. Source defaults are `document_chunks`, `BAAI/bge-small-en-v1.5`, and dimension `384` for the relevant fields. Do not copy database connection values into documentation.
 
 ### 6.2 Registered document operations
 
-The inspected RAG handler registration imports modules associated with the following operation categories:
+RAG handler modules implement document ingestion and retrieval operations, including text/file ingestion, search, document listing, deletion, context construction, and publish-state handling. The gateway exposes `POST /api/rag/ingest`, `POST /api/rag/ingest/file`, `POST /api/rag/search`, `GET /api/rag/documents`, `DELETE /api/rag/document/{doc_id}`, and `POST /api/rag/document/{doc_id}/publish`; gateway calls are delegated to the RAG worker through RabbitMQ.
 
-| Operation category | What must be verified |
-|---|---|
-| Text ingestion | Input validation, chunking, and persistence behavior |
-| File ingestion | Supported formats, extraction, and failure handling |
-| Search | Embedding generation, similarity logic, filtering, and ranking |
-| Document listing | Ownership, pagination, and metadata retrieval |
-| Document deletion | Deletion scope and cleanup of associated chunks and vectors |
-| Document context | Context construction and retrieval limits |
-| Document publishing | Publication state, visibility, and persistence effects |
-
-Handler registration demonstrates that the corresponding modules are present in the inspected implementation. It does not prove that every operation succeeds end to end or satisfies a particular durability guarantee.
+| Stored data | Implementation location | Notes |
+|---|---|---|
+| Document metadata and lifecycle | SQLAlchemy `Document` model | Status values include `PENDING`, `PROCESSING`, `COMPLETED`, and `FAILED`. |
+| Chunk content and embeddings | Configured pgvector table, default `document_chunks` | Includes chunk/document identifiers, source, chunk index, content, vector, user, page number, and JSONB metadata. |
+| Search vectors | FastEmbed | Embedding dimension is configured; default dimension is 384. |
+| Search acceleration | HNSW cosine index and document/user indexes | Actual query plan and index health remain runtime checks. |
 
 ### 6.3 Vector-store verification requirements
 
-Before finalizing the RAG storage specification, inspect the vector-store implementation, retriever, handlers, models, and migrations.
+The implementation establishes the vector-store schema and initialization path. Operational checks still required for a deployed environment include:
 
-- [ ] Identify the database driver and connection-pool implementation.
-- [ ] Establish the actual tables and columns used for documents and chunks.
-- [ ] Verify whether embeddings are stored in PostgreSQL using pgvector or another backend.
-- [ ] Confirm the embedding model and output dimensions.
-- [ ] Document chunking rules, metadata fields, and ownership identifiers.
-- [ ] Identify similarity-search operators, filters, and ranking logic.
-- [ ] Verify index types and index configuration.
-- [ ] Trace document updates and deletion across related records.
-- [ ] Establish transaction boundaries and rollback behavior.
-- [ ] Verify cache invalidation after document changes.
-- [ ] Test persistence and recovery after worker restarts.
-
-Do not publish a specific vector dimension, table name, index type, or schema relationship until the implementation confirms it.
+- [ ] Confirm the expected database and pgvector extension versions.
+- [ ] Verify the active `PGVECTOR_DSN`, `PGVECTOR_TABLE`, `EMBED_MODEL`, and `EMBED_DIM` without exposing values.
+- [ ] Confirm the embedding model's output dimension matches the vector column.
+- [ ] Verify HNSW and lookup indexes exist after startup.
+- [ ] Confirm tenant/user filtering for every retrieval path.
+- [ ] Test document updates and deletions across metadata, chunks, and cached retrieval results.
+- [ ] Test partial-ingestion failure and retry behavior.
+- [ ] Confirm backup and restore includes both relational records and vector records.
 
 ## 7. Database Configuration and Connectivity
 
-Database configuration should be documented from the actual environment files, connection constructors, deployment manifests, and secret references.
+Database configuration is split between relational service settings and the RAG vector-store settings. Compose and `.env.example` define variable names; actual values must be supplied securely by the target environment.
 
-The following is a **format illustration only**, not a verified WhiteLotusAI configuration value:
+| Configuration names | Purpose | Required status |
+|---|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB` | Relational PostgreSQL connection and database initialization | Required for PostgreSQL-backed services. |
+| `PGVECTOR_DSN` | RAG vector-store connection | Required for RAG vector operations. |
+| `PGVECTOR_TABLE` | RAG vector table name | Optional; source default is `document_chunks`. |
+| `EMBED_MODEL`, `EMBED_DIM`, `EMBED_BATCH_SIZE` | Embedding model, dimension, and batch configuration | Optional with source defaults; keep model and dimension compatible. |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_URL`, `LIMITER_REDIS_URI` | Redis connectivity for service-specific clients | Required/optional depends on the consuming service and enabled feature. |
+| `RABBIT_HOST`, `RABBIT_PORT`, `RABBIT_USER`, `RABBIT_PASS`, `RABBIT_VHOST`, `RABBIT_URL` | RabbitMQ connectivity | Required for message-driven services. |
+| `TOKEN_ENCRYPTION_KEY` | Fernet key used for encrypted OAuth token persistence | Required where encrypted token storage is enabled. |
 
-```text
-postgresql://<username>:<password>@<host>:<port>/<database>
-```
-
-Use placeholders in documentation and redact credentials from logs, examples, and diagnostic output.
-
-### 7.1 Configuration reference requirements
-
-| Configuration item | Documentation requirement |
-|---|---|
-| Host and port | Identify local and deployed connection targets. |
-| Database name | Record the configured database name without exposing credentials. |
-| Username | Reference the actual configuration variable or secret. |
-| Password | Document only the variable or secret-management mechanism. |
-| Connection URL | Record the expected format with credentials redacted. |
-| Connection pool | Verify limits, timeouts, and lifecycle behavior. |
-| SSL/TLS | Establish whether encryption is configured and required. |
-| Migration settings | Document the verified migration command and deployment order. |
-| Failure handling | Describe observed retries, timeouts, and recovery behavior. |
-
-Environment variable names must be copied from the source configuration. Do not introduce new names solely to make the documentation table appear complete.
-
-### 7.2 Local and deployed environments
-
-Local Docker Compose configuration does not necessarily match the deployed environment. Verify each environment independently.
+The PostgreSQL host port mapping in development is `5433:5432`; containers on the Compose network use the database service name and container port `5432`. Never publish usernames, passwords, encryption keys, or full connection values in examples.
 
 === "Local development"
 
-    Inspect:
-
-    - Docker Compose service definitions.
-    - Database names, container ports, and network aliases.
-    - Environment files and local secret handling.
-    - Database initialization scripts and persistent volumes.
-    - Startup ordering and service health checks.
+    Use the Compose host mapping only from a process running on the host. A container on the Compose network should use the database service name and container port. Apply the User and Session migrations before relying on relational tables.
 
 === "Deployed environments"
 
-    Inspect:
-
-    - The actual database endpoint and network path.
-    - Secret injection and credential rotation.
-    - Database account permissions.
-    - SSL/TLS requirements.
-    - Backup, monitoring, and recovery configuration.
-    - Migration execution and deployment sequencing.
-
-These tabs are an investigation guide, not a claim that all listed controls are currently configured.
+    Confirm the deployed database endpoint, network access, role permissions, TLS policy, backup coverage, and migration revision. The production Compose file does not by itself prove an external managed database or backup service is configured.
 
 ## 8. Schema and Migration Management
 
-The complete schema and migration framework have not yet been established in this baseline.
+The repository contains two Alembic histories and a separate RAG vector-store initialization path. The source confirms migration files and startup migration commands; it does not establish which revision is deployed in any live database.
 
-### 8.1 Source inspection order
+### 8.1 Current migration histories
 
-1. ORM model definitions and database mappings.
-2. Database connection and initialization code.
-3. Migration configuration and migration files.
-4. SQL scripts and schema initialization files.
-5. Vector-store table and extension initialization.
-6. Foreign keys, unique constraints, indexes, and check constraints.
-7. Tests that create, migrate, or validate database structures.
+| Component | Source path | Revisions present | Evidence and boundary |
+|---|---|---:|---|
+| User service | `user/package/app/alembic/versions/` | 7 (`0001`–`0007`) | Includes user identity, OAuth token, tenant/timezone, authentication-version, and organization changes. |
+| Session service | `session/package/app/alembic/versions/` | 19 (`0001`–`0019`) | Includes sessions/documents, plugin connections and permissions, webhooks, tenant scoping, summaries, user memories, and `pending_actions`. |
+| RAG vector store | RAG vector-store initialization code | Separate from the two Alembic histories | Creates pgvector extensions, the configured chunk table, and indexes at worker startup. |
 
-### 8.2 Required schema reference
+The Session container startup script runs `alembic upgrade head` before starting the Session worker. The User startup script also runs its Alembic upgrade before starting the User worker. These scripts establish intended container startup behavior; verify the effective image command and the deployed database revision before relying on it.
 
-Once the implementation has been verified, document each table using the following structure.
+### 8.2 Current persistence model families
 
-| Field | Required documentation |
-|---|---|
-| Table name | Exact name from the schema or model |
-| Purpose | The data represented by the table |
-| Columns | Names, data types, nullability, and defaults |
-| Primary key | Key definition and generation strategy |
-| Foreign keys | Referenced tables and deletion behavior |
-| Constraints | Unique, check, and other applicable constraints |
-| Indexes | Actual index definitions and intended query support |
-| Ownership | Responsible service or persistence component |
-| Retention | Applicable retention and deletion requirements |
+The SQLAlchemy model module declares the following table families. This is a table-name inventory, not a substitute for column-level schema documentation or deployed-schema inspection.
 
-An entity-relationship diagram should be added only after the tables and relationships have been verified. It should reflect actual constraints rather than assumed relationships between similarly named entities.
+| Table | ORM model | Current purpose |
+|---|---|---|
+| `users` | `User` | User identity and account state. |
+| `organizations` | `Organization` | Tenant organization records. |
+| `organization_memberships` | `OrganizationMembership` | User-to-organization membership and roles. |
+| `organization_invitations` | `OrganizationInvitation` | Organization invitation state. |
+| `chat_sessions`, `chat_messages` | `ChatSession`, `ChatMessage` | Session ownership and conversation history. |
+| `pending_actions` | `PendingActionRecord` | Durable, scoped approval and execution state for connector mutations. |
+| `conversation_summaries` | `ConversationSummary` | Rolling session summary and durable `memory_snapshot` used to preserve working references. |
+| `user_memories`, `user_memory_settings` | `UserMemory`, `UserMemorySetting` | Curated user facts and per-user enable/disable preference. |
+| `oauth_tokens` | `OAuthToken` | Encrypted access/refresh token fields, expiry, and granted-scope text. |
+| `plugin_permissions`, `plugin_connections` | `PluginPermission`, `PluginConnection` | User/tenant tool overrides and provider connection state. |
+| `tool_audit_log` | `ToolAuditLog` | Tool execution/audit events. |
+| `webhook_events` | `WebhookEvent` | Provider webhook event tracking and deduplication context. |
+| `documents` | `Document` | Uploaded document metadata and lifecycle state. |
+
+### 8.3 Memory storage boundaries
+
+| Store | What the current implementation keeps | What it is not |
+|---|---|---|
+| PostgreSQL `user_memories` | Short text facts scoped by `tenant_id` and `user_id`, categorized as `preference`, `profile`, `project`, or `other`, with `source` (`auto` or `user`), active state, and usage timestamps. The ORM column limits each fact to 200 characters. | Not an Elasticsearch/OpenSearch store and not a pgvector semantic-memory index; this helper reads facts from SQL. |
+| PostgreSQL `conversation_summaries` | Per-session rolling summary JSON, coverage marker, and `memory_snapshot` containing durable working references. | Not the expiring Redis tool-call ledger. |
+| Redis Chat working memory | Versioned per-session state with compare-and-set updates, bounded tool-call ledger, recent page items and shown IDs, and a configurable TTL (default seven days). | Not the durable user-fact store or document embedding index. |
+| PostgreSQL `pending_actions` | Proposed action arguments and payload hash, identity scope, idempotency key, expiry, resolution/provenance metadata, and approval/execution status. Approval is bound to the stored action and does not authorize a changed payload. | Not ordinary conversational memory; it is an approval/execution record. |
+
+The user-memory helper validates proposed categories and text, rejects selected sensitive-value patterns, enforces tenant/user ownership, and applies at most six proposed operations per processing call. Source defaults allow up to 50 active memories and provide up to 20 items / 1,800 characters to the Chat context; per-user settings can disable memory. These are source defaults, not guaranteed deployed values. Sensitive-pattern filtering is a guard, not a proof that every sensitive fact can be detected.
+
+No Elasticsearch or OpenSearch client, index definition, or service was found in this repository snapshot. Do not describe either as an implemented memory backend.
+
+A column-level ERD or complete constraint reference should be added only after confirming the desired deployed revision and comparing it with the model definitions and both migration histories.
 
 !!! warning "Do not assume automatic migrations"
 
@@ -484,4 +392,4 @@ Use this checklist during the source audit and implementation review. Mark an it
 
 !!! info "Review status"
 
-    **Initial database infrastructure baseline.** PostgreSQL image configuration, Redis rate-limiter usage, RabbitMQ infrastructure, and RAG initialization have been identified in the inspected baseline. Detailed schema, migrations, vector-store persistence, service ownership, security controls, and recovery procedures remain subject to verification.
+    **Source-inspected database baseline.** Relational model declarations, User/Session Alembic histories, pgvector table/index initialization, Redis call sites, and RabbitMQ exchanges are represented above from the current repository. The deployed migration revision, live extension/index state, access controls, backup/restore, and recovery procedures still require environment-level verification.

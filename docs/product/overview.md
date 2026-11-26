@@ -7,7 +7,7 @@ description: Product scope, current repository-backed capabilities, architecture
 
 > **Product clarity. Engineering precision. Operational confidence.**
 
-WhiteLotusAI is an AI assistant platform with a Next.js frontend and a Python microservices backend. Its repository includes conversational AI orchestration, retrieval-augmented generation (RAG), user and session management, and integrations with external productivity and collaboration platforms.
+WhiteLotusAI is an AI assistant platform with a Next.js frontend and a Python multi-service backend. Its repository includes LangGraph-based conversational orchestration, retrieval-augmented generation (RAG), organization and user management, durable user memory, session history, and integrations with external productivity and collaboration platforms.
 
 This page summarizes the product scope represented in the inspected repository. It distinguishes repository evidence from behavior that still requires testing or product-owner approval.
 
@@ -83,7 +83,7 @@ Repository evidence includes:
 - Agent workflow stages for safety, context, intent, authorization, tool dispatch, language-model interaction, and response formatting.
 - Configurable language-model provider paths in the chat service's model factory.
 
-The inspected model factory contains configuration paths for OpenAI and OpenRouter. Credentials, model availability, response quality, and runtime connectivity must be verified in the target environment.
+The inspected model factory supports OpenRouter (the configured default), OpenAI, and Ollama provider paths. Credentials, model availability, response quality, and runtime connectivity must be verified in the target environment.
 
 ### 4.2 Knowledge base and retrieval
 
@@ -125,10 +125,10 @@ The chat service registers plugin implementations for the following providers:
 
 The application also contains integration-connection interfaces and OAuth-related code.
 
-!!! danger "Read-only integration boundary"
-    The initial approved product scope is read-only integration access. Do not expose integration write operations unless they are explicitly approved, implemented, tested, and documented. Audit registered tools, permissions, OAuth scopes, and reachable execution paths before claiming this boundary is enforced.
+!!! warning "Read-only requirement versus current implementation"
+    Read-only access is a product/security requirement, not a guarantee of the current implementation. Chat tool dispatch classifies operations as `READ`, `WRITE`, `DESTRUCTIVE`, and `UTILITY`; the defaults require confirmation for `WRITE` and `DESTRUCTIVE` and deny unknown categories. The Integrations HTTP application also exposes state-changing provider routes. Do not claim platform-wide read-only enforcement until direct routes and alternate paths are denied and tested.
 
-The presence of a provider's implementation does not prove that the provider is connected, operational, correctly authorized, or restricted to read operations.
+The presence of a provider's implementation or a `live: true` catalogue flag does not prove that the provider is connected, operational, correctly authorized, or restricted to read operations.
 
 See the [:material-connection: Integration Overview](../integrations/overview.md) and [:material-file-certificate: Read-Only Integration Policy](../security/read-only-integration-policy.md) for related documentation.
 
@@ -156,11 +156,11 @@ flowchart TB
 
     subgraph APP["Application Services"]
         direction TB
-        CHAT["Chat Service"]
-        SESSION["Session Service"]
-        USER["User Service"]
-        RAG["RAG Service"]
-        INT["Integrations\n Service"]
+        CHAT["Chat Service\nFastAPI :8001"]
+        SESSION["Session Worker\nRabbitMQ"]
+        USER["User Worker\nRabbitMQ"]
+        RAG["RAG Worker\nRabbitMQ"]
+        INT["Integrations\nFastAPI :8006"]
     end
 
     MODEL["Configured \n Model\n Provider"]
@@ -172,12 +172,13 @@ flowchart TB
     U --> FE
     FE --> API
     API --> CHAT
-    API --> SESSION
-    API --> USER
+    API --> MQ
+    MQ --> SESSION
+    MQ --> USER
+    MQ --> RAG
 
     CHAT --> MODEL
     CHAT --> INT
-    CHAT --> RAG
     INT --> EXT
 
     SESSION --> PG
@@ -186,8 +187,7 @@ flowchart TB
 
     API --> REDIS
     CHAT --> MQ
-    SESSION --> MQ
-    USER --> MQ
+    INT --> MQ
 
 
     %% Pastel fills and colored borders for clear visual grouping.
@@ -219,9 +219,9 @@ flowchart TB
 | Next.js frontend | User interface and browser-side application interactions |
 | REST API | HTTP entry point, authentication-related routes, and API routing |
 | Chat service | Agent orchestration, model-provider interaction, and chat processing |
-| Session service | Session and conversation-related processing |
-| User service | User-related processing |
-| RAG service | Document ingestion and retrieval-related processing |
+| Session worker | Session history, summaries, and durable user-memory handlers over RabbitMQ |
+| User worker | User, organization, membership, invitation, and OAuth-token handlers over RabbitMQ |
+| RAG worker | Document ingestion, pgvector persistence, and retrieval over RabbitMQ |
 | Integrations service | External integration and OAuth-related functionality |
 | PostgreSQL | Relational data storage |
 | Redis | Caching and supporting application state, including rate-limiting infrastructure |
@@ -238,7 +238,7 @@ The precise communication path varies by operation. Consult the [:material-offic
 | Frontend | Next.js and TypeScript | Exact versions are defined in repository dependency files |
 | Backend APIs | Python and FastAPI-based HTTP services | Service-specific behavior should be verified against implementation |
 | Agent orchestration | LangGraph and related language-model tooling | Workflow behavior requires testing |
-| Model providers | OpenAI and OpenRouter configuration paths in the chat model factory | Runtime provider access depends on credentials, network, and model availability |
+| Model providers | OpenRouter (default), OpenAI, and Ollama configuration paths in the chat model factory | Runtime provider access depends on credentials, network, and model availability |
 | Database | PostgreSQL; pgvector available in the configured database image | Actual schema and vector usage should be checked against migrations and runtime configuration |
 | Supporting infrastructure | Redis and RabbitMQ | Availability and failure behavior require environment-specific checks |
 | Retrieval and documents | RAG-related services and ingestion components | Supported formats, limits, and retrieval quality require validation |

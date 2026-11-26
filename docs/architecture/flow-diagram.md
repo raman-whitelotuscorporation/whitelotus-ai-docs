@@ -20,7 +20,7 @@ The diagrams illustrate architectural relationships and intended processing path
 | ------------------------------------ | ------------------------------------------------------------------ |
 | User interface                       | User interaction and request submission                            |
 | API gateway                          | Application entry point and gateway-level controls                 |
-| Chat and orchestration               | Request processing, intent handling, and tool coordination         |
+| Chat and orchestration               | Context loading, model-driven tool selection, guarded tool execution, and response delivery |
 | Integrations                         | Controlled access to connected business applications               |
 | Retrieval-augmented generation (RAG) | Document indexing, retrieval, and context preparation              |
 | Data and messaging                   | Persistence, caching, and asynchronous processing where configured |
@@ -61,21 +61,23 @@ flowchart TB
     subgraph Services["Application Services"]
         direction TB
         Chat["Chat\n Service<br/>Port : 8001"]
-        Session["Session\n Service<br/>Port : 8002"]
-        RAG["RAG\n Service<br/>Port : 8004"]
-        UserSvc["User\n Service<br/>Port : 8005"]
+        Session["Session\n Worker<br/>RabbitMQ consumer"]
+        RAG["RAG\n Worker<br/>RabbitMQ consumer"]
+        UserSvc["User\n Worker<br/>RabbitMQ consumer"]
         Integrations["Integrations\n Service<br/>Port : 8006"]
+        RabbitMQ[("RabbitMQ broker")]
     end
 
     User --> Browser
     Browser --> Frontend
     Frontend --> Gateway
 
-    Gateway --> Session
-    Gateway --> UserSvc
     Gateway --> Chat
-    Gateway --> RAG
     Gateway --> Integrations
+    Gateway --> RabbitMQ
+    RabbitMQ --> Session
+    RabbitMQ --> UserSvc
+    RabbitMQ --> RAG
 
     Integrations ==>|Authorized tool\n calls<br/>Diagram D| ToolEntry(["Connected\n Platforms"])
     Chat ==>|Continues\n in\n Diagram B| AIEntry(["AI Processing"])
@@ -117,50 +119,51 @@ This diagram expands the AI Processing continuation from Diagram A. The pipeline
 }}%%
 
 flowchart TB
-    Start(["From\n Diagram A<br/>Chat Service\n Port : 8001"])
+    Start(["From Diagram A<br/>Chat service :8001"])
 
-    subgraph Pipeline["LangGraph AI Processing"]
+    subgraph Pipeline["LangGraph graph"]
         direction TB
-        Graph["LangGraph\n Orchestration"]
-        Safety["Safety\n and\n Context"]
-        Intent["Intent\n Classification"]
-        Auth["Authorization"]
-        Dispatch["Tool Dispatch"]
-        Model["LLM\n Processing"]
-        Format["Response\n Formatting"]
+        Context["load_context"]
+        Direct{"direct_response?"}
+        Agent["agent_loop<br/>model-driven reasoning"]
+        Tool{"Model requests<br/>registered tool?"}
+        Gate["Central dispatch gate<br/>tenant/user permission<br/>and approval validation"]
+        Registry["Plugin registry<br/>rate limit and timeout"]
+        Provider["Provider operation"]
+        ToolResult["Tool result returned<br/>to agent_loop"]
+        Respond["llm response node<br/>SSE token stream"]
 
-        Graph --> Safety
-        Safety --> Intent
-        Intent --> Auth
-        Auth --> Dispatch
-        Dispatch --> Model
-        Model --> Format
+        Context --> Direct
+        Direct -->|No| Agent
+        Agent --> Tool
+        Tool -->|Yes| Gate
+        Gate --> Registry
+        Registry --> Provider
+        Provider --> ToolResult
+        ToolResult --> Agent
+        Tool -->|No| Respond
+        Direct -->|Yes| Respond
     end
 
-    ToolCall(["Authorized\n Tool Call<br/>Continue to\n Diagram D"])
-    DataCall(["Context\n Retrieval<br/>Continue to\n Diagram C"])
-    Response(["Formatted\n Response<br/>Return to\n Chat Service"])
+    Start --> Context
+    Response(["Response streamed<br/>to client"])
+    Respond --> Response
 
-    Start --> Graph
-    Dispatch -.-> ToolCall
-    Safety -.-> DataCall
-    Format --> Response
-
-    %% Pastel fills with category-specific colored outlines.
     classDef entry fill:#E8F0FE,stroke:#2563EB,stroke-width:1.5px,color:#23345B
     classDef pipeline fill:#E0F7FA,stroke:#0891B2,stroke-width:1.5px,color:#164E63
-    classDef continuation fill:#FFF2CC,stroke:#D97706,stroke-width:1.5px,stroke-dasharray:5 5,color:#7C3E00
-
+    classDef decision fill:#FFF2CC,stroke:#D97706,stroke-width:1.5px,color:#7C3E00
+    classDef policy fill:#FCE8E6,stroke:#C2410C,stroke-width:1.5px,color:#7F2718
+    classDef output fill:#DDF5E5,stroke:#059669,stroke-width:1.5px,color:#16452B
     class Start entry
-    class Graph,Safety,Intent,Auth,Dispatch,Model,Format pipeline
-    class ToolCall,DataCall,Response continuation
-
-    %% Transparent container preserves the active theme background.
+    class Context,Agent,Registry,Provider,ToolResult pipeline
+    class Direct,Tool decision
+    class Gate policy
+    class Respond,Response output
     style Pipeline fill:transparent,stroke:#0891B2,stroke-width:1.5px,color:inherit
-
-    %% Neutral connectors remain visible in dark and light themes.
     linkStyle default stroke:#9CA3AF,stroke-width:1.3px
 ```
+
+### :material-database-cog: Diagram C
 
 ### :material-database-cog: Diagram C — Data and Infrastructure
 
@@ -188,12 +191,12 @@ flowchart TB
         PostgreSQL[("PostgreSQL<br/>+<br/>pgvector")]
         Redis[("Redis Cache\n and\n Rate Limiting")]
         RabbitMQ[("RabbitMQ<br/>Message\n Broker")]
-        Nvidia["Qwen\n ver: 3.5\n 9-B Model\n Server"]
+        LLMProvider["Configured\n LLM Provider"]
     end
 
-    RAGAccess["RAG<br/>Service<br/>Port: 8004"]
-    SessionAccess["Session<br/>Service<br/>Port: 8002"]
-    UserAccess["User<br/>Service<br/>Port: 8005"]
+    RAGAccess["RAG<br/>Worker<br/>RabbitMQ consumer"]
+    SessionAccess["Session<br/>Worker<br/>RabbitMQ consumer"]
+    UserAccess["User<br/>Worker<br/>RabbitMQ consumer"]
     IntegrationAccess["Integrations\n Service<br/>Port : 8006"]
     ChatAccess["Chat<br/>AI Processing<br/>Port: 8001"]
 
@@ -209,7 +212,7 @@ flowchart TB
     UserAccess --> PostgreSQL
     IntegrationAccess --> PostgreSQL
 
-    ChatAccess -.->|Model inference| Nvidia
+    ChatAccess -.->|Model inference| LLMProvider
     ChatAccess -.->|Messaging,\n if configured| RabbitMQ
 
     %% Pastel fills with category-specific colored outlines.
@@ -219,7 +222,7 @@ flowchart TB
 
     class DataEntry entry
     class RAGAccess,SessionAccess,UserAccess,IntegrationAccess,ChatAccess application
-    class PostgreSQL,Redis,RabbitMQ,Nvidia infrastructure
+    class PostgreSQL,Redis,RabbitMQ,LLMProvider infrastructure
 
     %% Transparent container preserves the active theme background.
     style Infrastructure fill:transparent,stroke:#059669,stroke-width:1.5px,color:inherit
@@ -228,9 +231,9 @@ flowchart TB
     linkStyle default stroke:#9CA3AF,stroke-width:1.3px
 ```
 
-### :material-shield-lock: Diagram D — Read-Only Integrations
+### :material-shield-lock: Diagram D — Provider Integration Operations
 
-This diagram expands the authorized tool-call continuation from Diagrams A and B. It groups the six external platforms separately, keeping their labels large and avoiding crossing lines.
+This diagram expands the authorized tool-call continuation from Diagrams A and B. It groups the six provider platforms separately. The Integrations HTTP application exposes state-changing routes as well as retrieval routes; the Chat confirmation workflow does not establish platform-wide read-only enforcement.
 
 ``` mermaid
 %%{init: {
@@ -251,7 +254,7 @@ flowchart TB
 
     IntegrationService["Integrations\n Service<br/>FastAPI\n Port : 8006"]
 
-    subgraph Platforms["Connected Platforms — Read Only"]
+    subgraph Platforms["Connected Provider Platforms"]
         direction TB
         Jira["Jira"]
         Slack["Slack"]
@@ -301,10 +304,11 @@ flowchart TB
 
 - **Frontend:** Provides the user-facing workspace and initiates application requests.
 - **REST API gateway:** Provides the API entry point and applies configured request controls, authentication, authorization, validation, and routing.
-- **Application services:** Separate chat, session, retrieval, user, integration, and notification responsibilities.
+- **HTTP application services:** Chat listens on port `8001`; Integrations listens on port `8006`.
+- **Message workers:** Session, RAG, and User consume RabbitMQ messages; their Compose port mappings do not create HTTP listeners.
 - **AI orchestration:** Coordinates safety checks, context preparation, intent handling, authorization, tool dispatch, model processing, and response formatting.
-- **Integrations:** Connect to third-party systems through approved operations and provider permissions.
-- **Supporting infrastructure:** Supplies database, caching, messaging, and model-serving capabilities where configured.
+- **Integrations:** Connect to third-party systems; source-defined HTTP routes include both read and state-changing operations.
+- **Supporting infrastructure:** Supplies PostgreSQL/pgvector, Redis, RabbitMQ, and configured model-provider connectivity.
 
 !!! warning "Architecture versus implementation"
 
@@ -337,7 +341,7 @@ flowchart TD
     Chat["Chat service\n receives\n request"]
     Context["Prepare\n conversation\n context"]
     Safety["Apply\n safety checks"]
-    Intent["Determine\n user intent"]
+    Intent["Model-driven request\n interpretation in agent_loop"]
     Route{"Tool\n or\n retrieval\n required?"}
     Model["Generate\n a\n model response"]
     Permission["Validate\n server-side\n permissions"]
@@ -401,7 +405,7 @@ flowchart TD
 | Gateway processing  | Apply configured authentication, authorization, validation, and request controls. |
 | Context preparation | Gather permitted conversation context.                                            |
 | Safety checks       | Apply relevant input and output safety policies.                                  |
-| Intent handling     | Determine the requested operation and processing path.                            |
+| Request interpretation | The model-driven agent interprets the request and selects registered tools when needed. |
 | Authorization       | Validate the user, connection, resource, and requested operation.                 |
 | Tool execution      | Execute an authorized operation using validated inputs.                           |
 | Result handling     | Validate and normalize tool output.                                               |
@@ -416,82 +420,40 @@ flowchart TD
 
 WhiteLotus AI uses a graph-based orchestration approach to coordinate request processing and tool execution.
 
-``` mermaid
-%%{init: {
-  "flowchart": {
-    "htmlLabels": true,
-    "nodeSpacing": 50,
-    "rankSpacing": 65,
-    "useMaxWidth": true
-  },
-  "themeVariables": {
-    "fontSize": "18px",
-    "lineColor": "#9CA3AF"
-  }
-}}%%
-
+```mermaid
 flowchart TD
-    Input(["Incoming\n Chat Request"])
+    Input(["Chat request"]) --> Context["load_context"]
+    Context --> Route{"direct_response?"}
+    Route -->|Yes| Respond["llm response node"]
+    Route -->|No| Loop["agent_loop"]
+    Loop --> Model{"Model response"}
+    Model -->|Tool call| Gate["Permission and approval gate"]
+    Gate --> Dispatch["Plugin registry dispatch"]
+    Dispatch --> Result["Provider tool result"]
+    Result --> Loop
+    Model -->|Final answer| Respond
+    Respond --> Output(["SSE response"])
 
-    subgraph Orchestration["LangGraph AI Orchestration"]
-        direction TB
-
-        Safety["Safety Node"]
-        Context["Context Node"]
-        Intent["Intent\n Classification\n Node"]
-        Auth["Authorization\n Node"]
-        Dispatch["Tool Dispatch\n Node"]
-        LLM["LLM\n Processing\n Node"]
-        Format["Response\n Formatting \n Node"]
-
-        Safety --> Context
-        Context --> Intent
-        Intent --> Auth
-        Auth --> Dispatch
-        Dispatch --> LLM
-        LLM --> Format
-    end
-
-    Output(["Formatted \n Response"])
-
-    Input --> Safety
-    Format --> Output
-
-    %% Pastel fills with category-specific colored outlines.
-
-    classDef endpoint fill:#E8F0FE,stroke:#2563EB,stroke-width:1.5px,color:#23345B
-    classDef orchestration fill:#EDE9FE,stroke:#7C3AED,stroke-width:1.5px,color:#3B267A
-    classDef processing fill:#E0F7FA,stroke:#0891B2,stroke-width:1.5px,color:#164E63
-    classDef authorization fill:#FFF2CC,stroke:#D97706,stroke-width:1.5px,color:#7C3E00
-    classDef response fill:#DDF5E5,stroke:#059669,stroke-width:1.5px,color:#16452B
-
+    classDef endpoint fill:#E8F0FE,stroke:#2563EB,color:#23345B
+    classDef orchestration fill:#EDE9FE,stroke:#7C3AED,color:#3B267A
+    classDef policy fill:#FFF2CC,stroke:#D97706,color:#7C3E00
+    classDef response fill:#DDF5E5,stroke:#059669,color:#16452B
     class Input endpoint
-    class Safety,Context,Intent,LLM,Format processing
-    class Auth,Dispatch authorization
-    class Output response
-
-    %% Transparent container preserves the active theme background.
-
-    style Orchestration fill:transparent,stroke:#7C3AED,stroke-width:1.5px,color:inherit
-
-    %% Neutral connectors remain legible across themes.
-
-    linkStyle default stroke:#9CA3AF,stroke-width:1.3px 
+    class Context,Loop,Dispatch,Result orchestration
+    class Route,Model,Gate policy
+    class Respond,Output response
+    linkStyle default stroke:#9CA3AF,stroke-width:1.3px
 ```
 
-### :material-graph-outline: Logical node responsibilities
+### :material-graph-outline: LangGraph nodes and internal execution
 
-| Node            | Responsibility                                                  |
-| --------------- | --------------------------------------------------------------- |
-| `safety`        | Apply relevant safety checks.                                   |
-| `context`       | Prepare permitted conversation and request context.             |
-| `intent`        | Classify the request and identify the required processing path. |
-| `auth`          | Enforce server-side authorization before protected operations.  |
-| `tool_dispatch` | Select and invoke an eligible registered tool.                  |
-| `llm`           | Perform model-based processing when required.                   |
-| `format`        | Normalize and format the result for delivery.                   |
+| Graph node | Source-backed responsibility |
+|---|---|
+| `load_context` | Normalizes the incoming message and structured UI action payload; does not classify natural-language intent. |
+| `agent_loop` | Runs the model-driven request/tool cycle, including provider tool execution through the central dispatch boundary. |
+| `llm` | Produces the final response node used by the streaming path. |
 
-The diagram is a simplified logical sequence. It does not specify the exact internal graph edges, conditional branches, retries, or state schema.
+The graph edges are `START → load_context`, conditional routing from `load_context` to `agent_loop` or `llm`, then `agent_loop → llm → END`. Repeated model/tool iterations occur inside `agent_loop`, not as separate LangGraph nodes. The graph implementation is in `chat/package/app/agent/graph.py`; node behavior is in `nodes.py`, `agent_loop.py`, and `respond.py`.
 
 ### :material-shield-lock: Orchestration security constraints
 
@@ -504,7 +466,7 @@ The diagram is a simplified logical sequence. It does not specify the exact inte
 
 !!! danger "Authorization must remain server-side"
 
-    The model may help interpret a user's intent, but the application must independently enforce permissions and any required confirmation. A model-generated flag must never bypass a security-sensitive check.
+    The model-driven agent may select a tool, but the application independently enforces tenant/user permissions and any required confirmation before dispatch. A model-generated flag must never bypass a security-sensitive check.
 
 ## 4. Integration Architecture
 
@@ -526,7 +488,7 @@ The integrations service provides the application boundary between orchestration
 
 flowchart TB
     Request(["User Request"])
-    Intent["Intent\n and\n Operation\n Identification"]
+    Intent["Model-driven\n operation selection\n (agent_loop)"]
 
     subgraph IntegrationFlow["Integration Architecture"]
         direction TB
@@ -580,7 +542,7 @@ This diagram is conceptual. Confirm the actual credential retrieval, provider re
 
 ### 4.1 Intended integration scope
 
-The product's intended integration scope is read-only access to six business applications.
+The product requirement is read-only access to six business applications. The current implementation is not globally read-only: Chat tool dispatch uses operation categories and confirmation for write/destructive actions, while direct Integrations HTTP routes expose provider mutations.
 
 | Integration     | Intended read operations                                  | Prohibited write operations                                  |
 | --------------- | --------------------------------------------------------- | ------------------------------------------------------------ |
@@ -724,16 +686,16 @@ flowchart TB
 
 ## 6. Service and Port Reference
 
-The following table records the service ports used in this architecture reference. Verify each value against the active service configuration and deployment manifests.
+The following table records development Compose port mappings and actual runtime interfaces. For workers, the mapped port is not an HTTP endpoint.
 
 | Component               | Documented port | Primary responsibility                              |
 | ----------------------- | --------------: | --------------------------------------------------- |
 | Next.js frontend        |          `3000` | User interface                                      |
 | REST API gateway        |          `8000` | API entry point                                     |
 | Chat service            |          `8001` | Conversation processing and orchestration           |
-| Session service         |          `8002` | Session-related operations                          |
-| RAG service             |          `8004` | Document retrieval and related processing           |
-| User service            |          `8005` | User-related operations                             |
+| Session worker          |          `8002` | Compose mapping only; RabbitMQ consumer, no HTTP listener in current entry point |
+| RAG worker              |          `8004` | Compose mapping only; RabbitMQ consumer, no HTTP listener in current entry point |
+| User worker             |          `8005` | Compose mapping only; RabbitMQ consumer, no HTTP listener in current entry point |
 | Integrations service    |          `8006` | Third-party integration operations                  |
 | PostgreSQL host mapping |          `5433` | Database access through the documented host port    |
 | Redis                   |          `6379` | Caching and rate-limiting support, where configured |
@@ -798,8 +760,8 @@ flowchart LR
     subgraph Application["Application Services"]
         direction TB
         Chat["Chat Service<br/>:8001"]
-        Session["Session\n Service<br/>:8002"]
-        RAG["RAG Service<br/>:8004"]
+        Session["Session\n Worker<br/>RabbitMQ consumer"]
+        RAG["RAG Worker<br/>RabbitMQ consumer"]
         Integrations["Integrations\n Service<br/>:8006"]
     end
 
@@ -818,9 +780,10 @@ flowchart LR
 
     Frontend -->|"HTTP requests"| Gateway
     Gateway --> Chat
-    Gateway --> Session
+    Gateway --> Broker
+    Broker --> Session
 
-    Chat -.->|"Retrieval requests"| RAG
+    Chat -.->|"Retrieval requests via RabbitMQ"| Broker
     RAG -.->|"Document\n and\n vector access"| DB
     Session -.->|"Persistence,\n if configured"| DB
 
@@ -1088,11 +1051,11 @@ flowchart TB
         direction TB
         Frontend["Next.js\n Frontend<br/>:3000"]
         Gateway["REST API\n Gateway<br/>FastAPI :8000"]
-        Session["Session\n Service<br/>FastAPI :8002"]
-        UserService["User\n Service<br/>FastAPI :8005"]
+        Session["Session\n Worker<br/>RabbitMQ consumer"]
+        UserService["User\n Worker<br/>RabbitMQ consumer"]
         Integrations["Integrations\n Service<br/>FastAPI :8006"]
         Chat["Chat\n Service<br/>FastAPI :8001"]
-        RAG["RAG\n Service<br/>FastAPI :8004"]
+        RAG["RAG\n Worker<br/>RabbitMQ consumer"]
     end
 
     subgraph SupportingRuntime["Supporting Runtime"]
@@ -1100,21 +1063,25 @@ flowchart TB
         Redis[("Redis<br/>:6379")]
         DB[("PostgreSQL\n +\n pgvector")]
         MQ[("RabbitMQ")]
-        Model["Qwen-3.5: 9B\n Model Server"]
+        Model["Configured\n LLM Provider"]
     end
 
     Client --> Frontend
     Frontend --> Gateway
 
     Gateway --> Chat
-    Gateway --> Session
-    Gateway --> RAG
-    Gateway --> UserService
     Gateway --> Integrations
+    Gateway <--> MQ
+    Chat <--> MQ
+    Integrations <--> MQ
+    MQ --> Session
+    MQ --> RAG
+    MQ --> UserService
 
     Gateway -.->|"Cache,\n if configured"| Redis
-    Chat -.->|"Database access,\n if configured"| DB
-    Chat -.->|"Messaging,\n if configured"| MQ
+    Chat -->|"Relational state"| DB
+    Chat -.->|"Messaging"| MQ
+    RAG -.->|"Retrieval cache"| Redis
     Chat -.->|"Inference,\n if configured"| Model
     RAG -->|"Document\n and\n vector access"| DB
 
@@ -1162,9 +1129,9 @@ flowchart TB
 | Frontend              | User interaction and request submission   | Authentication handling, session behavior, errors, and streaming                |
 | REST API gateway      | API entry point and gateway controls      | Token verification, authorization, validation, CORS, rate limiting, and routing |
 | Chat service          | Conversation processing and orchestration | Graph execution, state handling, streaming, and failure recovery                |
-| Session service       | Session-related operations                | Ownership checks, persistence, and lifecycle behavior                           |
-| RAG service           | Document retrieval                        | Access filtering, relevance filtering, and source traceability                  |
-| User service          | User-related operations                   | Identity consistency, authorization, and data validation                        |
+| Session worker       | Session-related operations                | Ownership checks, persistence, and lifecycle behavior                           |
+| RAG worker           | Document retrieval                        | Access filtering, relevance filtering, and source traceability                  |
+| User worker          | User-related operations                   | Identity consistency, authorization, and data validation                        |
 | Integrations service  | Provider connections and tool operations  | OAuth handling, credential protection, scopes, and read-only enforcement        |
 | PostgreSQL / pgvector | Relational and vector storage             | Schema, migrations, ownership, indexes, and backups                             |
 | Redis                 | Configured caching and rate limiting      | TTLs, key isolation, failure behavior, and sensitive-data handling              |

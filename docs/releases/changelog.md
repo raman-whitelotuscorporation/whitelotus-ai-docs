@@ -51,7 +51,7 @@ It also documents proposed future capabilities that may shape subsequent release
 
 ### :material-swap-horizontal-bold: Changed
 
-- No verified behavioral changes recorded.
+- **2026-11-26 — Documentation source refresh:** Updated architecture, API, integration, configuration, database, security, deployment, and testing references to match the inspected repository. Corrected the six-provider catalogue (including Microsoft Teams `live: true`), Chat permission categories, direct provider mutation routes, RabbitMQ worker boundaries, and PostgreSQL/pgvector plus Redis memory ownership. Re-audited every provider OAuth declaration and corrected the documented Gmail, Calendar, Drive, Jira, Slack, and Teams scope inventories, including write-capable grants and the separate Gmail MCP and Slack user-token flows. A second source pass also corrected the full registered operation inventories and operation categories, model-driven LangGraph flow, separate REST/Chat rate limiters, upload-format limits, Node.js 24 frontend toolchain, Nginx TLS directives, current GitLab CI test-stage behavior, worker Makefile/entry-point mismatches, and test inventory. A further cross-check corrected the ORM class and Alembic paths/counts, documented the PostgreSQL/Redis/pending-action memory boundaries, removed references to non-existent per-provider handler modules, and recorded the stale test imports and root README/frontend-version discrepancy as verification findings. The RAG RabbitMQ HMAC verification default and placeholder-secret bypass are now called out as security limitations. A further shell-script credential scan identified hard-coded login credentials in four repository workflows; the scripts are flagged as unsafe to execute until sanitized, with no credential values reproduced. The audit also corrects a stale security description that treated current provider mutations as a future-phase possibility. The strict Zensical build was not run in this environment because package-index access was unavailable. Documentation-only change; no application behavior is changed by this patch.
 
 ### :material-wrench: Fixed
 
@@ -75,7 +75,15 @@ It also documents proposed future capabilities that may shape subsequent release
 
 ### :material-alert-rhombus-outline: Known limitations
 
-- No release-specific limitations recorded.
+- Source inspection does not prove end-to-end runtime behavior or release readiness.
+- User, Session, and RAG Compose port mappings do not correspond to HTTP listeners in their current entry points. Their Makefile `run` targets still attempt to launch Uvicorn applications, unlike the worker startup scripts.
+- The GitLab `test` stage runs non-blocking Ruff commands and does not execute pytest; a successful pipeline is not a passing test report.
+- The current code registers state-changing provider tools and Integrations HTTP operations. Chat confirmation is not global read-only enforcement.
+- The REST gateway and Chat tool registry use separate Redis limiters; `.env.example` disables the REST limiter even though its source default is enabled.
+- Nginx has a TLS 1.2/1.3 listener and Certbot renewal loop in production config, but certificate issuance, renewal success, and Nginx reload remain deployment verification tasks.
+- Gmail token persistence still references a User-service HTTP path that is not served by the current User entry point.
+- Direct Integrations HTTP routes expose state-changing operations; the Chat tool confirmation flow is not evidence of platform-wide read-only enforcement.
+- Production certificate provisioning/renewal and meaningful application readiness checks require environment-level verification.
 
 !!! TIP
     

@@ -56,7 +56,9 @@ flowchart TD
     class J,K approved
 ```
 
-The diagram describes the intended governance process, not an automated release pipeline. Mermaid colors are explicitly assigned for readability in supported light and dark themes.
+The following diagram describes the intended governance process, not an automated release pipeline. Mermaid colors are explicitly assigned for readability in supported light and dark themes.
+
+**Current repository CI:** `.gitlab-ci.yml` runs a `lint` job in the `test` stage, but its Ruff commands use `|| true`; it does not run `pytest` or the service Makefile `test` targets. Treat CI lint status as non-blocking source evidence, not as proof that automated tests passed. Each release must run and record the required tests separately.
 
 ## 2. Release record
 
@@ -108,10 +110,11 @@ For repeatable execution, maintain the checklist results in the team's approved 
 - [ ] Dependency and container-image scanning requirements have been satisfied.
 - [ ] The release does not rely on undocumented local configuration.
 - [ ] Required CI quality gates have passed.
+- [ ] Python tests have been run separately; the current GitLab `test` stage does not run pytest and Ruff checks are non-blocking because of `|| true`.
 
 ### :material-console-line: Suggested validation commands
 
-Run the commands appropriate to the repository and target environment. These are examples, not a claim that they have been executed.
+Run the commands appropriate to the repository and target environment. These commands are not evidence that they have been executed. The per-service Makefiles define a `test` target that runs coverage with pytest and then Ruff; select the correct test module and configure isolated dependencies before running it.
 
 === "Documentation"
 
@@ -124,10 +127,11 @@ Run the commands appropriate to the repository and target environment. These are
 === "Python services"
 
     ```bash
-    uv run pytest
+    # From the selected service directory, use its Makefile test target.
+    make test module=package/tests/test_health.py
     ```
 
-    Run from the appropriate project or service directory after confirming that the required test dependencies and environment variables are configured.
+    The service Makefile invokes `uv run coverage run -m pytest ${module}`, reports coverage, and then runs Ruff. Replace the example module with the selected test scope; it does not cover tests in other service packages.
 
 === "Frontend"
 
@@ -198,7 +202,7 @@ For every applicable integration:
 - [ ] End-to-end test results identify the release candidate and target environment.
 
 !!! warning "Connection is not compliance"
-    A successful OAuth callback proves neither complete integration functionality nor strict read-only enforcement. Both require independent verification.
+    A successful OAuth callback proves neither complete integration functionality nor strict read-only enforcement. The Chat tool registry requires confirmation for `WRITE` and `DESTRUCTIVE` categories, but Integrations also exposes direct state-changing HTTP routes. Confirm that strict read-only enforcement covers those routes and every alternate entry point before accepting the release.
 
 ## 8. Read-only policy acceptance
 

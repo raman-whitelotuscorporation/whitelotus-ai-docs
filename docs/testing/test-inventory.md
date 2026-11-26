@@ -15,34 +15,37 @@ The inventory supports test discovery and maintenance. It does not independently
 
 ## 1. Inventory at a glance
 
+The current repository snapshot contains 70 files matching `test_*.py`: 25 under the six service packages and 45 under the repository-level `tests/` tree. It also contains five standalone shell scripts whose names and paths identify them as test or integration-check scripts. File discovery does not establish that any test has been executed or passed.
+
 | Category | Identified artifacts | Primary purpose |
 |---|---:|---|
-| Chat service tests | 3 | Agent behavior, query routing, and service health |
-| User service tests | 1 | Service health |
-| RAG service tests | 3 | Retrieval, knowledge-base behavior, and service health |
-| Integrations service tests | 1 | Service health |
-| REST API tests | 1 | Gateway health |
-| Session service tests | 1 | Service health |
-| Repository-level scripts | 6 | Plugin connections, OAuth workflows, and related integration checks |
+| Chat service tests | 11 | Chat agent, planner, Gmail, Teams, time and health regressions |
+| User service tests | 2 | Health and tenant scoping |
+| RAG service tests | 5 | Knowledge base, QA, retrieval latency, tenant guard and health |
+| Integrations service tests | 4 | Gmail behavior, provider capability metadata and health |
+| REST API tests | 2 | Authentication Redis-failure behavior and health |
+| Session service tests | 1 | Worker health behavior |
+| Repository-level Python tests | 45 | Backend, QA, provider API, document and plugin callback coverage |
+| Standalone shell test scripts | 5 | MCP, OAuth, plugin-connection and Calendar integration workflows |
 
-**Counting note:** These figures reflect the files listed in this inventory, not a verified count of all test files in the repository. Repository-level scripts may overlap with service-level test coverage, and the inventory should be reconciled against the current checkout before release.
+**Counting rule:** Counts are based on `find . -type f -name 'test_*.py'` in the inspected checkout, with repository-level tests grouped under `tests/`. Shell scripts are counted separately and are not included in the 70 Python modules.
 
 ## 2. Service test inventory
 
-The following table identifies the service-level test modules and their apparent scope.
+The following inventory lists all Python modules matching `test_*.py` in the current checkout. Descriptions are intentionally limited to what filenames and module names establish; inspect assertions and fixtures before treating a module as coverage evidence.
 
-| Service | Test file | Apparent coverage |
-|---|---|---|
-| Chat | `chat/package/tests/test_smoke.py` | Agent safety and intent nodes, tool dispatch, plugin permissions, confirmation flow, and related smoke scenarios |
-| Chat | `chat/package/tests/test_email_tab_queries.py` | Gmail folder and category query parsing and routing |
-| Chat | `chat/package/tests/test_health.py` | Chat service ping endpoint |
-| User | `user/package/tests/test_health.py` | User service ping endpoint |
-| RAG | `rag/package/tests/test_qa_system.py` | Document Q&A behavior, retrieval isolation, chunking, citations, ownership, and related scenarios stated in the test module |
-| RAG | `rag/package/tests/test_knowledge_base.py` | Knowledge-base test module; individual assertions require review before more specific coverage claims can be made |
-| RAG | `rag/package/tests/test_health.py` | RAG service health endpoint |
-| Integrations | `integrations/package/tests/test_health.py` | Integrations service health endpoint |
-| REST API | `rest_api/package/tests/test_health.py` | Gateway health endpoint; the test allows several outcomes in its documented test environment |
-| Session | `session/package/tests/test_health.py` | Session service ping endpoint |
+| Component | Test modules | Count |
+|---|---|---:|
+| Chat | `test_document_resolver_regression.py`, `test_email_tab_queries.py`, `test_gmail_query_args.py`, `test_gmail_read_intents.py`, `test_gmail_read_regression.py`, `test_health.py`, `test_planner_catalog_tiering.py`, `test_registry_audit_timeout.py`, `test_smoke.py`, `test_teams_regression.py`, `test_time_service_explicit_dates.py` | 11 |
+| User | `test_health.py`, `test_tenant_scoping.py` | 2 |
+| RAG | `test_health.py`, `test_knowledge_base.py`, `test_qa_system.py`, `test_retriever_latency.py`, `test_tenant_guard.py` | 5 |
+| Integrations | `test_gmail_oldest_sort.py`, `test_gmail_read_regression.py`, `test_health.py`, `test_provider_capabilities.py` | 4 |
+| REST API | `test_auth_redis_failure.py`, `test_health.py` | 2 |
+| Session | `test_health.py` | 1 |
+| Repository backend | 33 modules under `tests/backend/`, including agent imports, planner/Plan IR, confirmation engine, tool result, tenancy, regression, read-only gate, security, resilience, SSE, migration order and time handling | 33 |
+| Repository QA | `test_qa_document_extraction.py`, `test_qa_document_flow.py`, `test_qa_plugin_flow.py` | 3 |
+| Repository provider API | `test_v1_documents.py`, `test_v1_gmail.py`, `test_v1_google_calendar.py`, `test_v1_google_drive.py`, `test_v1_jira.py`, `test_v1_multi_source.py`, `test_v1_slack.py`, `test_v1_teams.py` | 8 |
+| Repository plugin callback | `tests/test_plugin_callbacks.py` | 1 |
 
 ### :material-clipboard-check-outline: Review guidance
 
@@ -54,9 +57,8 @@ Before assigning a test module to a specific coverage requirement:
 - Distinguish isolated unit tests from tests requiring external services.
 - Record execution results separately from repository inspection findings.
 
-!!! TIP
-    
-    Start with the relevant service's test module and configuration. Inspect fixtures and dependency overrides before running tests that may connect to databases, message brokers, OAuth providers, or other external systems.
+!!! warning "Makefile targets and worker startup"
+    The six service Makefiles define a `test` target that runs `uv run coverage run -m pytest ${module}`, then `uv run coverage report`, and then `uvx ruff check`. The current GitLab pipeline does not invoke these targets or run pytest; see Section 4. Also, Session, User, and RAG are RabbitMQ workers, while their Makefile `run` targets still invoke Uvicorn `package.app.main:app`; verify or correct those run targets before relying on them.
 
 ## 3. Repository-level test scripts
 
@@ -68,8 +70,11 @@ The repository snapshot also contains scripts that exercise integration workflow
 | `tests/test_plugin_connections.sh` | Exercises plugin connection status and OAuth authorization redirects | Requires running application services and valid test configuration. |
 | `tests/test_e2e_plugin_connect.sh` | Exercises a Gmail connection lifecycle using service APIs and token-storage calls | Changes connection state and depends on running containers and services. Never run against production resources. |
 | `tests/test_gcal.sh` | Checks Google Calendar authorization redirection and related connection/token records | Requires running services and database access. Never run against production resources. |
-| `test_gmail.sh` | Gmail-related test script at the repository root | Inspect the complete script and its prerequisites before execution. |
-| `tests/connect_google_cal.sh` | Google Calendar connection-related script | Inspect the complete script and its prerequisites before execution. |
+| `plugin/test_mcp.sh` | Exercises the MCP server workflow | Inspect provider credentials, target endpoints and side effects before execution. |
+| `tests/connect_google_cal.sh` | Generates a Google Calendar OAuth authorization URL using the local login API | Requires an isolated local environment; do not run until the embedded login details are removed and supplied through environment variables. |
+
+!!! danger "Hard-coded login details in shell workflows"
+    Source inspection found literal login credentials in `tests/test_plugin_connections.sh`, `tests/test_e2e_plugin_connect.sh`, `tests/test_gcal.sh`, and `tests/connect_google_cal.sh`. Their current validity has not been established. Do not execute these scripts as checked in. Remove the literals, read credentials from a secure environment or secret store, use dedicated test accounts, and rotate any credential that may still be valid. Credential values are intentionally not reproduced in this documentation.
 
 ### :material-shield-lock: Security requirements before execution
 
@@ -88,6 +93,13 @@ Before executing or committing a manual test script:
 7. Rotate any real credential found in source control according to the organization's incident-response process.
 
 ## 4. Test workflow and evidence
+
+The repository's `.gitlab-ci.yml` defines a `test` stage with a `lint` job. That job runs Ruff against the Python service directories, but each Ruff command is followed by `|| true`; therefore Ruff findings or command failures do not fail the job. The pipeline does not invoke pytest, coverage, frontend tests, or the service Makefile `test` targets. The CI stage is not evidence that the Python test inventory passed.
+
+!!! warning "Some repository test imports target modules absent from this checkout"
+    Static import inspection found repository-level test imports for `package.app.agent.dag_runtime`, `plan_ir`, `plan_repair`, `planner`, `planner_provider_policy`, and `time_service`, but no corresponding module files or package directories exist in the inspected source tree. This means the 70-file discovery count must not be read as proof that all test modules are importable or collectable. Verify these imports against the intended branch/revision and resolve the test/source mismatch before treating those suites as executable coverage. No pytest collection or test execution was performed for this documentation audit.
+
+The pipeline is restricted to the `main` branch. Separate build jobs build and push `linux/amd64` images, and the deploy job uses SSH to update the production Compose deployment. Check the active GitLab configuration and runner result for each release; do not infer successful test execution from a successful pipeline alone.
 
 The following diagram illustrates the recommended process for turning an identified test artifact into recorded verification evidence.
 

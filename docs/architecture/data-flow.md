@@ -48,7 +48,7 @@ The following areas are covered:
 | Frontend/API → Chat | HTTP | Access chat-related endpoints or configured proxy routes | Runtime reachability requires verification |
 | Frontend/API → Integrations | HTTP | Access integration-related endpoints or configured proxy routes | Runtime reachability requires verification |
 | Chat/Integrations → other services | HTTP and/or AMQP | Support selected internal operations | Depends on the specific workflow |
-| RAG → vector store | Database client | Support document storage and retrieval | Actual persistence path requires implementation-level verification |
+| RAG → PostgreSQL/pgvector | Database client (`PGVECTOR_DSN`) | Persist document chunks and 384-dimensional embeddings in the configured vector table | Table, embedding model, dimension, and indexes are initialized in RAG source; deployment persistence still requires testing |
 | Gmail client → OAuth token endpoint | HTTP | Request token persistence through the User service URL | Endpoint availability and mounting remain unverified |
 
 !!! warning "Do not infer runtime availability"
@@ -123,8 +123,11 @@ flowchart TD
     Broker <-->|"Registered\n handlers"| SessionWorker
     Broker <-->|"Registered\n handlers"| RAGWorker
 
-    Gateway -->|"Rate limiting / caching,\n as configured"| Redis
-    RAGWorker -.->|"Persistence\n relationship\n to verify"| Database
+    Gateway -->|"Rate limiting"| Redis
+    Chat -->|"Expiring working memory"| Redis
+    Integrations -->|"Response cache and temporary OAuth state"| Redis
+    RAGWorker -->|"Retrieval cache"| Redis
+    RAGWorker -->|"Document chunks and embeddings"| Database
 
     %% Pastel fills with category-specific colored outlines.
 
@@ -146,7 +149,6 @@ flowchart TD
     %% Dashed borders highlight unverified relationships.
 
     linkStyle 2,3 stroke:#D97706,stroke-width:1.5px,stroke-dasharray:5 3
-    linkStyle 11 stroke:#D97706,stroke-width:1.5px,stroke-dasharray:5 3
 
     %% Transparent containers preserve the active theme background.
 
@@ -162,7 +164,7 @@ flowchart TD
 
 !!! note "Diagram interpretation"
 
-    This is a logical data-flow view, not a deployment topology or proof of successful end-to-end execution. The database relationship shown for RAG must be reconciled with the actual vector-store implementation and current configuration.
+    This is a logical data-flow view, not a deployment topology or proof of successful end-to-end execution. The RAG worker uses PostgreSQL/pgvector for document chunks and embeddings; Redis is used for retrieval caching. Verify the configured DSN, table, index initialization, cache behavior, and tenant filters in the target environment.
 
 ## 4. Frontend-to-API Request Lifecycle
 

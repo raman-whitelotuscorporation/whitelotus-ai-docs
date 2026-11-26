@@ -57,12 +57,11 @@ Monitor each component according to its operational responsibilities. The follow
 |---|---|---|
 | REST API gateway | Request volume, latency, HTTP status codes, rate-limit events | Detect API failures and access pressure |
 | Chat and AI orchestration | Workflow failures, execution duration, model errors, tool-dispatch outcomes | Diagnose degraded AI responses |
-| Session and user services | Request or worker failures, processing latency, dependency errors | Detect identity and session-management problems |
-| RAG service | Retrieval failures, search latency, embedding errors, cache behavior | Diagnose document retrieval quality and availability |
+| Session and User workers | RabbitMQ consumer failures, processing latency, and dependency errors | Detect identity, session, summary, and memory-processing problems |
+| RAG worker | Ingestion/consumer failures, retrieval latency, embedding errors, and vector-store errors | Diagnose document ingestion and retrieval behavior |
 | Integrations | Provider latency, API errors, OAuth refresh failures | Identify third-party service disruptions |
-| Notification service | Delivery failures, processing latency, queue backlog where applicable | Detect delayed or failed notifications |
 | PostgreSQL / pgvector | Connection failures, query latency, connection saturation | Identify persistence and retrieval bottlenecks |
-| Redis | Connection failures, latency, memory pressure, cache errors | Diagnose caching and rate-limiting problems |
+| Redis | Connection failures, latency, memory pressure, cache errors, key expiry behavior | Diagnose rate limiting, Chat memory, retrieval/provider caches, and temporary OAuth-state problems |
 | RabbitMQ | Queue depth, consumer availability, unacknowledged messages | Identify worker backlogs and stalled processing |
 | Host or container | CPU, memory, disk, restarts, resource limits | Detect infrastructure pressure |
 

@@ -15,6 +15,10 @@ WhiteLotusAI combines AI orchestration with enterprise integrations that may acc
 
     Controls described in this document are not automatically verified merely because they are documented.
 
+!!! warning "Current integration enforcement boundary"
+
+    The Chat tool-dispatch path uses `READ`, `WRITE`, `DESTRUCTIVE`, and `UTILITY` permission categories; `WRITE` and `DESTRUCTIVE` default to confirmation and unknown categories are denied. The direct Integrations HTTP application also registers provider mutation routes. Do not infer a platform-wide read-only security boundary from the Chat confirmation flow.
+
 ## 1. Purpose
 
 This document establishes the security objectives, trust boundaries, and verification expectations for WhiteLotusAI. It serves as the entry point for the detailed security policies and threat analysis maintained in this documentation.
@@ -135,7 +139,9 @@ flowchart TB
 
 ## 4. Read-only integration security
 
-The initial integration scope is read-only for the following providers:
+The read-only scope below is the intended initial-release security requirement, not a description of the current provider permissions or proof of enforcement. The inspected OAuth handlers request write-capable permissions across all six providers; individual read scopes such as `gmail.readonly`, `calendar.readonly`, and `drive.readonly` do not narrow broader permissions requested in the same authorization flow. See the provider scope inventories and capability matrix for the exact source declarations.
+
+The initial integration scope is intended to be read-only for the following providers:
 
 - [:material-jira: Jira](../integrations/jira.md)
 - [:material-slack: Slack](../integrations/slack.md)
@@ -260,7 +266,7 @@ Receive request
     ↓
 Establish authenticated identity
     ↓
-Classify intent and prepare a proposed operation
+Interpret the natural-language request and propose a registered tool operation inside the model-driven Chat agent loop
     ↓
 Validate tool name and argument schema
     ↓
@@ -312,6 +318,7 @@ Recommended control areas include:
 - Safe error responses that do not disclose secrets or internal details.
 - Rate limiting where needed.
 - Restricted internal service communication.
+- Authentication of RabbitMQ messages at consumers that require it; verify the RAG signature gate independently.
 - Security-relevant logging and monitoring.
 - Dependency, container, and secret scanning.
 - Secure deployment configuration and access management.
@@ -328,7 +335,7 @@ Recommended control areas include:
 | Provider timeout or failure | Apply bounded retries where safe and return a controlled error. |
 | Unexpected internal exception | Avoid leaking secrets, tokens, or sensitive implementation details. |
 
-The precise behavior must be verified for each service and execution path. Retries must not cause duplicate side effects if an operation is ever permitted to modify external state in a future phase.
+The precise behavior must be verified for each service and execution path. The current RAG consumer defaults `RAG_SIG_REQUIRED` to `false`, which logs but accepts missing or invalid HMAC signatures; a blank or placeholder `INTERNAL_SECRET` bypasses signature verification even when the setting is true. Configure a non-placeholder shared secret and enable the requirement before treating RAG message authentication as enforced. For currently implemented state-changing provider operations, retries must be idempotent or appropriately guarded. Ambiguous upstream outcomes must remain distinguishable from confirmed success; do not report success merely because a request was submitted.
 
 ## 10. Security documentation and related policies
 

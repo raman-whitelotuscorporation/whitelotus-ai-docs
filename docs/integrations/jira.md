@@ -34,6 +34,9 @@ The implementation targets **Jira Cloud**. Jira Data Center compatibility must n
 | Issue search | `search_issues` | Permitted, subject to authorization |
 | Issue retrieval | `get_issue` | Permitted, subject to authorization |
 | Issue creation | `create_issue` | **Blocked** |
+| Issue update / transition | `update_issue`, `transition_issue` | **Blocked** |
+| Comments | `add_comment` | **Blocked** |
+| Issue deletion | `delete_issue` | **Blocked** |
 
 !!! note "Scope of this document"
     This page distinguishes capabilities represented in source code from controls that still require testing. Registration of a tool, existence of a route, or successful compilation does not establish that the feature is secure or production-ready.
@@ -75,12 +78,12 @@ The diagram describes the intended request flow. It is not evidence that every b
 
 | Component | Repository location | Responsibility |
 |---|---|---|
-| Jira chat plugin | `chat/package/app/plugins/jira/plugin.py` | Tool definitions, intent routing, and execution |
+| Jira chat plugin | `chat/package/app/plugins/jira/plugin.py` | Registered tool definitions and execution |
 | Tool registry | `chat/package/app/plugins/registry.py` | Tool registration and dispatch |
 | Permission checks | `chat/package/app/plugins/permissions.py` | Default tool-category permissions |
 | OAuth and integration routes | `integrations/package/app/handlers/integration_handlers.py` | OAuth processing, credential resolution, and Jira routes |
 | Jira API client | `integrations/package/app/managers/jira_client.py` | Jira Cloud API requests and authentication modes |
-| Alternate Jira handlers | `integrations/package/app/handlers/jira_handlers.py` | Additional handlers requiring reachability review |
+| Shared integration handlers | `integrations/package/app/handlers/integration_handlers.py` | Jira HTTP routes, OAuth processing, and credential resolution |
 
 The plugin supplies `X-User-Id` and `X-Internal-Secret` headers when a user ID is available.
 
@@ -91,14 +94,25 @@ The plugin supplies `X-User-Id` and `X-Internal-Secret` headers when a user ID i
 
 The Jira plugin is implemented in `chat/package/app/plugins/jira/plugin.py`.
 
-| Tool | Category | Purpose | Release policy |
+| Tool | Category | Purpose | Read-only release policy |
 |---|---|---|---|
 | `list_projects` | `READ` | Lists projects accessible to the account | Allow after authorization checks |
-| `search_issues` | `READ` | Searches issues by project and optional status | Allow after authorization checks |
+| `search_issues` | `READ` | Searches issues | Allow after authorization checks |
 | `get_issue` | `READ` | Retrieves an issue by its key | Allow after authorization checks |
-| `create_issue` | `WRITE` | Creates an issue | Deny in read-only mode |
+| `search_users` | `READ` | Searches Jira users | Allow after authorization checks |
+| `list_sprint_issues` | `READ` | Lists issues in a sprint | Allow after authorization checks |
+| `get_issue_changelog` | `READ` | Retrieves issue change history | Allow after authorization checks |
+| `get_issue_links` | `READ` | Retrieves linked issues | Allow after authorization checks |
+| `list_epic_children` | `READ` | Lists an epic's child issues | Allow after authorization checks |
+| `list_boards` | `READ` | Lists Jira boards | Allow after authorization checks |
+| `list_sprints` | `READ` | Lists board sprints | Allow after authorization checks |
+| `create_issue` | `WRITE` | Creates an issue | Block |
+| `update_issue` | `WRITE` | Updates an issue | Block |
+| `transition_issue` | `WRITE` | Transitions an issue | Block |
+| `add_comment` | `WRITE` | Adds a comment | Block |
+| `delete_issue` | `DESTRUCTIVE` | Deletes an issue | Block |
 
-The intent-routing logic recognizes Jira-related terms and issue keys such as `PROJ-123`. Recognized issue keys are routed to `get_issue`; other Jira-related requests can be routed to `search_issues`.
+Natural-language operation selection is performed by the model-driven Chat agent loop. The Jira plugin exposes the registered schemas above; source inspection does not establish a separate Jira keyword-intent router.
 
 ### :material-comment-question-outline: Example user requests
 
@@ -239,15 +253,18 @@ The sequence reflects the documented implementation flow. State-store durability
 
 The current source requests the following scopes:
 
-| Scope | Purpose | Read-only review |
-|---|---|---|
-| `read:jira-work` | Read Jira work information | Review against the required operations |
-| `write:jira-work` | Enables write capabilities within its granted scope | Remove if not required |
-| `read:jira-user` | Read permitted Jira user information | Confirm whether the integration requires it |
-| `offline_access` | Supports refresh-token access | Retain only as required by the OAuth design |
+| Scope | Purpose and capability |
+|---|---|
+| `read:jira-work` | Read Jira work information |
+| `write:jira-work` | Write access used by the `create_issue` capability, as noted in the handler comment |
+| `read:jira-user` | Read permitted Jira user information |
+| `read:board-scope:jira-software` | Read Jira Software board and sprint data through the Agile API, as noted in the handler comment |
+| `offline_access` | Supports refresh-token access |
+
+The current handler requests all five scopes together. Because `write:jira-work` is included, the combined Jira OAuth request is not read-only. The source comment explicitly associates this scope with `create_issue`.
 
 !!! danger "Least privilege"
-    Before release, remove unnecessary write access and verify the scopes actually granted. Hiding a write tool from the interface does not revoke the authority of an already-issued token.
+    The scope list documents the current request, not a least-privilege recommendation. Do not describe the Jira connection as read-only while `write:jira-work` is requested and the issue-creation capability remains present. Any scope reduction must account for the actual read operations and the Agile board/sprint API calls.
 
 ### :material-lock-check: OAuth security requirements
 
@@ -391,9 +408,7 @@ Verify the following conditions:
 | Refresh behavior | Refreshed credentials are persisted and associated with the correct user |
 | Legacy handlers | Alternate routes cannot bypass per-user authorization |
 
-The repository also contains `integrations/package/app/handlers/jira_handlers.py`. Its handler functions call the Jira client without explicitly passing per-user OAuth parameters.
-
-Verify whether these handlers are registered or reachable in the deployed application. If reachable, ensure they cannot bypass user-specific authorization or the read-only policy.
+The Jira OAuth and provider HTTP route declarations in this checkout are centralized in `integrations/package/app/handlers/integration_handlers.py`; there is no separate `jira_handlers.py` module. Review each registered route in that central handler for authenticated caller identity, tenant/user-bound connection resolution, and enforcement of the read-only release requirement. Direct HTTP mutation routes must be reviewed independently of the Chat tool-confirmation path.
 
 ## 9. Troubleshooting
 
@@ -475,10 +490,10 @@ Use these files when investigating or updating the integration:
 
 | File | Review focus |
 |---|---|
-| `chat/package/app/plugins/jira/plugin.py` | Tool definitions, categories, intent routing, and plugin execution |
+| `chat/package/app/plugins/jira/plugin.py` | Registered Jira tool schemas, categories, argument validation, and plugin execution; natural-language operation selection occurs in the model-driven agent loop |
 | `integrations/package/app/handlers/integration_handlers.py` | OAuth flow, token resolution, and project/issue routes |
 | `integrations/package/app/managers/jira_client.py` | Jira Cloud REST API v3 calls and authentication modes |
-| `integrations/package/app/handlers/jira_handlers.py` | Alternate handlers and potential authorization bypasses |
+| `integrations/package/app/handlers/integration_handlers.py` | Jira OAuth, project, user, board, sprint, issue, transition, comment, and delete route declarations |
 | `chat/package/app/plugins/registry.py` | Tool registration, dispatch, and permission checks |
 | `chat/package/app/plugins/permissions.py` | Default tool-category permissions |
 

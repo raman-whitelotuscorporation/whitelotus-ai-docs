@@ -58,18 +58,18 @@ The following table summarizes the capabilities identified during source inspect
 
 | Integration | Identified read capabilities | Identified write capabilities | Read-only assessment |
 |---|---|---|---|
-| [:material-jira: **Jira**](../integrations/jira.md) | Project listing, issue search and retrieval | Create issues | Not verified |
-| [:material-slack: **Slack**](../integrations/slack.md) | Channel listing and channel-history retrieval | Send messages | Not verified |
-| [:material-google-drive: **Google Drive**](../integrations/google-drive.md) | File search and retrieval, folders, metadata, permissions inspection | Create, move, rename, copy, trash, star, share, remove permissions | Not verified |
-| [:material-gmail: **Google Gmail**](../integrations/gmail.md) | Search, inbox, messages, threads, drafts, labels, attachments, inbox statistics | Draft, send, reply, forward, modify labels, mark read/unread, archive, star, trash | Not verified |
-| [:material-calendar: **Google Calendar**](../integrations/google-calendar.md) | Event listing and retrieval | Create and delete events | Not verified |
-| [:material-microsoft-teams: **Microsoft Teams**](../integrations/microsoft-teams.md) | Team/channel listing, message retrieval and search, user information, member listing | Send messages | Not verified; frontend catalogue declares `live: false` |
+| [:material-jira: **Jira**](../integrations/jira.md) | Project, issue, user, board, sprint, changelog, link, and epic-child retrieval | Create/update/transition issue, comment, delete issue | Not verified |
+| [:material-slack: **Slack**](../integrations/slack.md) | Channel listing/history, message search, thread replies, user and channel details | Send/update/delete messages | Not verified |
+| [:material-google-drive: **Google Drive**](../integrations/google-drive.md) | File/folder search and listing, metadata, permission listing, file content and spreadsheet ranges | Create/update/move/rename/copy/star files; delete/share/remove permissions | Not verified |
+| [:material-gmail: **Gmail**](../integrations/gmail.md) | Query, profile, inbox statistics, message/thread, draft, label statistics, labels, attachments and attachment text | Draft/update/send/reply/forward, label/read-state/archive/star changes; trash and delete message/draft | Not verified |
+| [:material-calendar: **Google Calendar**](../integrations/google-calendar.md) | Event listing, calendar listing and event retrieval | Create/update events; delete event | Not verified |
+| [:material-microsoft-teams: **Microsoft Teams**](../integrations/microsoft-teams.md) | Team/channel listing, channel/chat messages and replies, chat listing, user/member information and search | Send/update/delete messages | Not verified; frontend catalogue lists the provider as live |
 
 !!! note "Interpreting capability status"
 
     - **Identified:** The operation is represented in the inspected source.
     - **Not verified:** Evidence is insufficient to establish effective read-only enforcement.
-    - **`live: false`:** A frontend catalogue declaration; it is not proof that backend routes are inaccessible or non-operational.
+    - **Frontend `live` flag:** A catalogue declaration only; either value is not proof of a working provider connection, backend reachability, or effective permission enforcement.
 
 ## 3. Capability and permission details
 
@@ -80,9 +80,20 @@ The following table summarizes the capabilities identified during source inspect
 | List projects | `list_projects` | Read |
 | Search issues | `search_issues` | Read |
 | Retrieve an issue | `get_issue` | Read |
+| Search users | `search_users` | Read |
+| List sprint issues | `list_sprint_issues` | Read |
+| Retrieve issue changelog | `get_issue_changelog` | Read |
+| Retrieve issue links | `get_issue_links` | Read |
+| List epic children | `list_epic_children` | Read |
+| List boards | `list_boards` | Read |
+| List sprints | `list_sprints` | Read |
 | Create an issue | `create_issue` | Write |
+| Update an issue | `update_issue` | Write |
+| Transition an issue | `transition_issue` | Write |
+| Add a comment | `add_comment` | Write |
+| Delete an issue | `delete_issue` | Destructive |
 
-**OAuth review:** The inspected scopes include `read:jira-work`, `write:jira-work`, `read:jira-user`, and `offline_access`.
+**OAuth review:** `_JIRA_SCOPES` requests `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:board-scope:jira-software`, and `offline_access`. The combined request is write-capable because it includes `write:jira-work`; the source comment associates that scope with `create_issue`.
 
 **Required action:** Review issue-creation paths, alternate handlers, and authorization behavior. Confirm that token refresh capability does not bypass user or operation-level authorization.
 
@@ -92,9 +103,15 @@ The following table summarizes the capabilities identified during source inspect
 |---|---|---|
 | List channels | `list_channels` | Read |
 | Retrieve channel history | `get_channel_history` | Read |
+| Search messages | `search_messages` | Read |
+| Retrieve thread replies | `get_thread_replies` | Read |
+| Retrieve a user | `get_user` | Read |
+| Retrieve channel information | `get_channel_info` | Read |
 | Send a message | `send_message` | Write |
+| Update a message | `update_message` | Write |
+| Delete a message | `delete_message` | Destructive |
 
-**OAuth review:** The inspected scope set includes channel/group read and history scopes, along with `chat:write`.
+**OAuth review:** `_SLACK_SCOPES` requests `channels:read`, `channels:history`, `chat:write`, `groups:read`, `groups:history`, `channels:join`, and `users:read` for the bot grant. `_SLACK_USER_SCOPES` separately requests `search:read` for the user-token grant. `chat:write` posts messages and `channels:join` permits the app to join public channels; the complete request is not strictly read-only.
 
 **Required action:** Determine whether message-writing permission can be removed for the intended deployment. Ensure that every message-sending path is denied when read-only mode is enabled.
 
@@ -102,13 +119,13 @@ The following table summarizes the capabilities identified during source inspect
 
 **Identified read tools**
 
-`list_files`, `search_files`, `get_file`, `search_by_type`, `search_by_date`, `search_shared_files`, `search_starred_files`, `list_folders`, and `list_permissions`.
+`list_files`, `search_files`, `get_file`, `search_by_type`, `search_by_date`, `search_shared_files`, `search_starred_files`, `list_folders`, `list_permissions`, `read_spreadsheet_range`, and `read_file_content`.
 
 **Identified write-capable tools**
 
-`create_folder`, `move_file`, `create_file`, `delete_file`, `rename_file`, `copy_file`, `star_file`, `share_file`, and `remove_permission`.
+**Write:** `create_folder`, `move_file`, `create_file`, `rename_file`, `update_file_content`, `copy_file`, and `star_file`. **Destructive:** `delete_file`, `share_file`, and `remove_permission`.
 
-**OAuth review:** The inspected scope set includes `drive.readonly`, `drive.file`, and `drive.metadata.readonly`.
+**OAuth review:** `_GDRIVE_SCOPES` requests `openid`, `userinfo.email`, `drive`, `drive.readonly`, `drive.file`, and `drive.metadata.readonly`. The broad `drive` scope is explicitly present and is not constrained by the additional read-only scopes; the combined request is not read-only.
 
 **Required action:** Determine the effective access granted by the complete scope set and existing user consent. Test file mutations, folder operations, sharing changes, and permission removal independently.
 
@@ -116,13 +133,13 @@ The following table summarizes the capabilities identified during source inspect
 
 **Identified read tools**
 
-`gmail_query`, `search_emails`, `read_inbox`, `get_inbox_stats`, `get_email`, `get_thread`, `read_drafts`, `list_attachments`, `download_attachment`, and `list_labels`.
+`gmail_query`, `get_profile`, `get_inbox_stats`, `read_inbox`, `get_email`, `get_thread`, `list_attachments`, `download_attachment`, `read_attachment_text`, `read_drafts`, `get_label_stats`, and `list_labels`.
 
 **Identified write-capable tools**
 
-`draft_email`, `send_email`, `reply_email`, `forward_email`, `modify_labels`, `mark_read`, `mark_unread`, `archive_email`, `star_email`, and `trash_email`.
+**Write:** `draft_email`, `send_email`, `reply_email`, `forward_email`, `modify_labels`, `mark_read`, `mark_unread`, `archive_email`, `star_email`, and `update_draft`. **Destructive:** `trash_email`, `delete_draft`, and `delete_email`.
 
-**OAuth review:** The inspected scope set includes Gmail read, compose, and modify permissions.
+**OAuth review:** The primary Gmail handler requests `openid`, `userinfo.email`, `gmail.readonly`, `gmail.compose`, `gmail.modify`, and `https://mail.google.com/`. The full-mailbox scope is included for permanent message deletion according to the handler comment. The separate MCP OAuth handler requests the first five scopes but does not request `https://mail.google.com/`. Neither combined request should be described as read-only.
 
 **Required action:** Review scope minimization, tool registration, and every write-capable route. Verify that disallowed operations are rejected before any provider mutation.
 
@@ -131,10 +148,13 @@ The following table summarizes the capabilities identified during source inspect
 | Operation | Identified tool | Classification |
 |---|---|---|
 | Retrieve calendar events | `list_events` | Read |
+| List calendars | `list_calendars` | Read |
+| Retrieve an event | `get_event` | Read |
 | Create an event | `create_event` | Write |
-| Delete an event | `delete_event` | Write |
+| Update an event | `update_event` | Write |
+| Delete an event | `delete_event` | Destructive |
 
-**OAuth review:** The inspected scope set includes `calendar.readonly` and `calendar.events`.
+**OAuth review:** `_GCAL_SCOPES` requests `openid`, `userinfo.email`, `calendar.readonly`, and `calendar.events`. `calendar.events` permits event management, so the combined request is not read-only.
 
 **Required action:** Block event creation and deletion in strict read-only mode, including requests that bypass the chat interface and invoke integration routes directly.
 
@@ -144,15 +164,20 @@ The following table summarizes the capabilities identified during source inspect
 |---|---|---|
 | List teams | `list_teams` | Read |
 | List channels | `list_channels` | Read |
-| Retrieve messages | `get_messages` | Read |
+| Retrieve channel messages | `get_messages` | Read |
+| Retrieve message replies | `get_message_replies` | Read |
+| List chats | `list_chats` | Read |
+| Retrieve chat messages | `get_chat_messages` | Read |
 | Retrieve user information | `get_user_info` | Read |
 | List members | `list_members` | Read |
 | Search messages | `search_messages` | Read |
 | Send a message | `send_message` | Write |
+| Update a message | `update_message` | Write |
+| Delete a message | `delete_message` | Destructive |
 
-**OAuth review:** The inspected configuration includes read-related scopes and message-writing permissions.
+**OAuth review:** `_TEAMS_SCOPES` requests `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, `ChannelMessage.Send`, `ChannelMessage.ReadWrite`, `TeamMember.Read.All`, `User.ReadBasic.All`, `Chat.ReadWrite`, and `offline_access`. The request includes message/chat write permissions. The chat plugin `REQUIRED_SCOPES` constant is a separate, shorter declaration and does not replace the handler request.
 
-**Frontend status:** The plugin catalogue currently declares `live: false`.
+**Frontend status:** The plugin catalogue currently declares the provider as live. This does not establish a working OAuth connection or successful provider calls.
 
 **Required action:** Independently verify backend route registration, OAuth scope requirements, tool availability, and message-sending restrictions. Do not infer runtime readiness from the frontend flag.
 

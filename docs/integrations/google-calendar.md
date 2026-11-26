@@ -99,13 +99,16 @@ The diagram represents the documented logical flow. Exact runtime call ordering,
 
 ## 2. Tool definitions and supported operations
 
-The inspected chat plugin declares three tools.
+The inspected chat plugin declares six tools: three read operations, two write operations, and one destructive operation.
 
 | Tool | Category | Purpose | Confirmation declared |
 |---|---|---|---|
-| `list_events` | `READ` | Retrieves upcoming calendar events. | No |
+| `list_events` | `READ` | Retrieves calendar events. | No |
+| `list_calendars` | `READ` | Lists calendars available to the connected account. | No |
+| `get_event` | `READ` | Retrieves an event by identifier. | No |
 | `create_event` | `WRITE` | Creates a calendar event. | Yes |
-| `delete_event` | `WRITE` | Deletes an event by identifier. | Yes |
+| `update_event` | `WRITE` | Updates an existing event. | Yes |
+| `delete_event` | `DESTRUCTIVE` | Deletes an event by identifier. | Yes |
 
 !!! warning "Tool metadata is not a security boundary"
 
@@ -277,12 +280,14 @@ The following cases remain unverified:
 
 The inspected handler requests these Google OAuth scopes:
 
-| Scope | Purpose | Read-only compatibility |
+| Scope | Purpose | Capability indicated by the individual scope |
 |---|---|---|
-| `openid` | OpenID Connect identity. | Compatible with read-only calendar access. |
-| `https://www.googleapis.com/auth/userinfo.email` | Access to the user's email identity information. | Compatible with read-only calendar access. |
-| `https://www.googleapis.com/auth/calendar.readonly` | Read calendar data. | Read-only. |
-| `https://www.googleapis.com/auth/calendar.events` | Manage calendar events. | **Broader than read-only.** |
+| `openid` | OpenID Connect identity. | Identity. |
+| `https://www.googleapis.com/auth/userinfo.email` | Access to the user's email identity information. | Identity information. |
+| `https://www.googleapis.com/auth/calendar.readonly` | Read calendar data. | Read-only by itself. |
+| `https://www.googleapis.com/auth/calendar.events` | Manage calendar events. | Write-capable event-management access. |
+
+The handler requests all four scope values together. `calendar.readonly` is read-only in isolation, but `calendar.events` is also present in the same authorization request; the combined request is therefore not read-only.
 
 !!! danger "GCAL-02 — Scope exceeds the read-only requirement"
 

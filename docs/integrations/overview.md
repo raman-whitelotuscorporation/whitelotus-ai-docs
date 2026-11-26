@@ -26,13 +26,13 @@ WhiteLotusAI contains plugin implementations for six external services.
 | :material-google-drive: Google Drive | Registered | Listed as live | Not verified |
 | :material-gmail: Google Gmail | Registered | Listed as live | Not verified |
 | :material-calendar: Google Calendar | Registered | Listed as live | Not verified |
-| :material-microsoft-teams: Microsoft Teams | Registered | `live: false` | Not verified |
+| :material-microsoft-teams: Microsoft Teams | Registered | Listed as live | Not verified |
 
 !!! warning "Registration does not mean availability"
 
     The frontend's `live` property is a catalogue setting. It does not prove that a provider is connected, its credentials are valid, its permissions are sufficient, or its operations are reachable.
 
-    Microsoft Teams requires particular review because backend registration exists while the frontend catalogue marks it as not live. Confirm its intended release status before enabling it for users.
+    The frontend catalogue marks Microsoft Teams as live and the backend provider is registered. This is catalogue and source evidence only; verify OAuth configuration, tenant consent, connection state, and provider API behavior before claiming runtime availability.
 
 ### :material-transit-connection-horizontal: Understanding integration status
 
@@ -130,13 +130,13 @@ Keep secrets in an approved secret-management mechanism for the deployment envir
 
 ## 4. Read-only operating requirement
 
-The initial approved integration scope is **read-only access**.
+The documented product requirement is **read-only provider access**, but the current implementation is not globally read-only.
 
-The inspected plugin implementations include read operations as well as write-capable operations. Examples include sending email or messages, creating calendar events or Jira issues, modifying labels, moving or creating Drive files, and changing sharing permissions.
+The provider HTTP handlers expose read operations and write/destructive operations. Examples include sending, replying to, and modifying email; creating or deleting calendar events; posting, editing, or deleting Slack/Teams messages; creating, updating, commenting on, or deleting Jira issues; and creating, moving, updating, copying files or changing Drive permissions.
 
-The plugin framework categorizes tools using values such as `READ`, `WRITE`, `DESTRUCTIVE`, and `UTILITY`. Its permission layer also includes confirmation handling for write operations and restrictions for destructive operations.
+The Chat plugin framework categorizes tools as `READ`, `WRITE`, `DESTRUCTIVE`, and `UTILITY`. The current category defaults allow `READ` and `UTILITY`, require confirmation for `WRITE` and `DESTRUCTIVE`, and deny unknown categories. The registry also evaluates per-user/tenant permission records and persists pending actions for the confirmation lifecycle.
 
-These mechanisms alone do not establish strict read-only enforcement. A confirmation dialog is not a security boundary if a write operation remains executable after confirmation.
+That control applies to the Chat tool-dispatch path. It does not establish equivalent confirmation or read-only denial for every direct Integrations HTTP route. Do not describe the platform or all six providers as strictly read-only until direct routes and alternate paths are covered by enforcement and negative tests.
 
 !!! danger "Release-blocking security requirement"
 

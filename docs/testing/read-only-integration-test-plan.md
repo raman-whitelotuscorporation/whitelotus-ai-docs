@@ -23,6 +23,9 @@ The objective is to demonstrate that:
 
 This document is a **test plan, not evidence of implementation or successful execution**. A requirement must not be considered verified solely because it appears in this document.
 
+!!! warning "Known implementation gap to cover"
+    The Chat dispatch path applies operation categories and confirmation handling, but direct Integrations HTTP routes include provider mutations. Test the Chat path and the direct provider HTTP path independently. Passing Chat-only negative tests does not establish platform-wide read-only enforcement.
+
 ## 2. Scope and Boundaries
 
 ### 2.1 Integrations in scope

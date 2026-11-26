@@ -153,27 +153,48 @@ The following internal HTTP service URLs were observed in the inspected configur
 | Service | Observed URL |
 |---|---|
 | Chat | `http://chat:8001` |
-| Session | `http://session:8002` |
-| RAG | `http://rag:8004` |
-| User | `http://user:8005` |
+| Session | `http://session:8002` (configured URL; current entry point is a RabbitMQ worker, not an HTTP server) |
+| RAG | `http://rag:8004` (configured URL; current entry point is a RabbitMQ worker, not an HTTP server) |
+| User | `http://user:8005` (configured URL; current entry point is a RabbitMQ worker, not an HTTP server) |
 | Integrations | `http://integrations:8006` |
 
-These are internal container-network addresses, not necessarily public endpoints. The inspected Chat configuration also uses the RAG, User, and Integrations service URLs. The REST API proxy resolves internal service URLs for supported request paths.
+These are configured internal container-network URLs, not necessarily public endpoints or valid HTTP destinations. Chat configuration references RAG, User, and Integrations service URLs; however, the current RAG, User, and Session entry points are RabbitMQ consumers and do not start HTTP servers. Treat HTTP calls to those worker containers as unresolved until a separate HTTP listener is identified.
 
 !!! danger "Verify that the destination serves HTTP"
     The Session, RAG, and User entry points inspected during the architecture review run RabbitMQ workers rather than conventional HTTP servers. An HTTP URL in configuration does not prove the service exposes a reachable endpoint. Before relying on a call, verify the running process, listening server, and mounted route.
 
+!!! warning "Unresolved health URL"
+    REST API settings include `HEALTH_SERVICE_URL` with a default pointing at `health:8003`, but neither inspected Compose file defines a `health` service. Do not treat this as an available service until the deployment supplies one or the setting is removed/redirected.
+
 When changing a service address, review callers, Compose service names, container ports, network configuration, and health checks together.
+
+**Chat model-provider and memory settings** are read by `chat/package/app/settings.py`:
+
+| Variable name | Purpose | Required status |
+|---|---|---|
+| `LLM_PROVIDER` | Selects the model provider; OpenRouter is the configured default, with OpenAI and Ollama paths supported | Optional; default applies when unset |
+| `LLM_API_KEY` | Credential for the selected provider when it requires an API key | Required for providers that require a key; never place the value in documentation |
+| `OPENROUTER_BASE_URL` | OpenRouter API base URL | Optional when OpenRouter is selected |
+| `OLLAMA_BASE_URL` | Ollama server URL | Optional when Ollama is selected |
+| `MODEL_NAME` | Default response model identifier; source default is `qwen/qwen3.5-9b` | Optional; source default applies |
+| `AUTO_ROUTER_ENABLED`, `AUTO_ROUTER_MODEL_ALIAS` | Enables the local LiteLLM response Auto Router and names its router alias; it is opt-in | Optional; disabled by default |
+| `MODEL_NAME_SIMPLE`, `MODEL_NAME_MEDIUM`, `MODEL_NAME_COMPLEX` | Response-model deployments used by the Auto Router tiers | Optional; each falls back to `MODEL_NAME` |
+| `PLANNER_MODEL`, `PLANNER_FALLBACK_MODEL` | Primary model for the model-driven agent loop (source default `openai/gpt-oss-120b`) and one optional fallback tried once after primary failure | Optional; primary source default applies, empty fallback disables fallback |
+| `CONTEXT_WINDOW`, `MAX_TOKENS`, `PLANNER_MAX_TOKENS` | Context and generation budget controls | Optional; source defaults apply |
+| `PLANNER_REASONING_EFFORT`, `ANSWER_REASONING_MODE`, `OPENROUTER_REASONING_EFFORT` | Reasoning controls for planner and answer-generation requests | Optional; provider/model support determines effective behavior |
+| `AGENT_MAX_ITERATIONS`, `MAX_EXECUTION_STEPS`, `MAX_EXECUTION_WALL_SECONDS`, `MAX_PARALLEL_STEPS`, `EXECUTION_STEP_TIMEOUT_SECONDS` | Bounds model/tool iterations, execution steps, wall time, parallelism, and per-step timeout | Optional; source defaults apply |
+| `AGENT_MAX_REFORMULATIONS`, `AGENT_MAX_ARGUMENT_RETRIES`, `PROVIDER_MAX_RETRIES`, `PROVIDER_RETRY_BASE_SECONDS`, `PROVIDER_RETRY_MAX_SECONDS`, `PROVIDER_CIRCUIT_FAILURE_THRESHOLD`, `PROVIDER_CIRCUIT_OPEN_SECONDS` | Bounded reformulation, argument correction, provider retries, and circuit-breaker behavior | Optional; source defaults apply |
+| `CONFIRMATION_TTL_SECONDS` | Expiry window for pending action approvals | Optional; source default is 900 seconds |
+| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_FAIL_CLOSED_WRITES`, `INTEGRATION_READ_RATE_LIMIT`, `PLUGIN_CALL_TIMEOUT` | Chat tool-call rate limiting, Redis failure behavior, read-call cap, and tool timeout | Optional; source defaults apply |
+| `MEMORY_TTL`, `LEDGER_MAX_ENTRIES`, `LEDGER_MAX_PAGE_ITEMS`, `LEDGER_MAX_SHOWN_IDS` | Expiry and bounded-size controls for Redis-backed Chat working memory and its tool-result/pagination ledger | Optional; source defaults apply (`MEMORY_TTL` defaults to seven days) |
+| `CONVERSATION_SUMMARY_ENABLED`, `CONVERSATION_SUMMARY_MIN_TURNS`, `CONVERSATION_SUMMARY_TIMEOUT_SECONDS`, `CONVERSATION_SUMMARY_MAX_CHARS`, `CONVERSATION_SUMMARY_MAX_MESSAGES` | Controls durable rolling conversation summaries | Optional; source defaults apply |
+| `USER_MEMORY_ENABLED_DEFAULT`, `USER_MEMORY_MAX_ACTIVE`, `USER_MEMORY_CONTEXT_MAX_ITEMS`, `USER_MEMORY_CONTEXT_MAX_CHARS` | Defaults and bounds for durable user-memory behavior | Optional; source defaults apply (50 active facts, up to 20 context items, and 1,800 context characters) |
+
+The `MODEL_NAME_*` values configure the response Auto Router tiers only when `AUTO_ROUTER_ENABLED` is true; the dedicated `PLANNER_MODEL` call remains separate from that response router. `CONFIRMATION_TTL_SECONDS` applies to pending-action records and does not itself authorize an operation. Provider credentials, endpoint reachability, selected model availability, reasoning support, and effective runtime values must be verified in the deployment environment.
 
 ### 4.4 RabbitMQ
 
-RabbitMQ provides inter-service messaging. The local Compose configuration uses this development connection string:
-
-```text
-amqp://guest:guest@rabbitmq:5672/
-```
-
-This development default must not be reused in production.
+RabbitMQ provides inter-service messaging. The worker settings read the RabbitMQ connection URL through `RABBIT_URL`. The development Compose environment supplies a local connection configuration; do not copy connection strings or development credentials into documentation or production configuration.
 
 The inspected code references the following exchanges:
 
@@ -187,7 +208,13 @@ The inspected code references the following exchanges:
 
 The shared communication implementation uses RabbitMQ request/reply messaging, including reply queues and correlation IDs.
 
-Verify the exact environment-variable names for RabbitMQ credentials, connection URLs, queue names, and exchange names against current settings modules. Do not assume the observed exchange names are independently configurable unless the implementation confirms this.
+| Variable name | Purpose | Required status |
+|---|---|---|
+| `RABBIT_URL` | RabbitMQ connection URL for workers and message clients | Optional environment override; a reachable broker is required for message-driven services |
+| `RABBIT_HOST`, `RABBIT_PORT` | Broker host and port components in Compose configuration | Optional when Compose defaults are accepted |
+| `RABBIT_USER`, `RABBIT_PASS`, `RABBIT_VHOST` | Broker authentication and virtual-host selection in Compose configuration | Optional environment overrides; use deployment-managed credentials for production |
+
+The inspected settings define exchanges including `wl_rest_api_exchange`, `wl_user_exchange`, `wl_session_exchange`, `wl_chat_exchange`, `wl_rag_exchange`, and `wl_integrations_exchange`. Verify the active bindings and consumers at runtime; an exchange declaration alone does not establish a running service or consumer.
 
 For production:
 
@@ -208,23 +235,23 @@ Use an address appropriate to the caller:
 
 The production Compose configuration references `POSTGRES_USER` and `POSTGRES_PASSWORD`.
 
-The complete database configuration inventory, schema ownership, migration mechanism, and list of components that open database connections directly have not been established by this reference. Verify these details against the database settings and initialization code.
+The relational model declarations are maintained in `sharedlib/sharedlib/db/models.py`; User and Session maintain separate Alembic histories. RAG initializes the configured pgvector table, extensions, and indexes. The primary variable names include `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `PGVECTOR_DSN`, and `PGVECTOR_TABLE`. Required status depends on the component and enabled database path; verify the consuming service settings before deployment.
 
 !!! warning "Database credentials"
     Never use a local development password as a production credential.
 
 ### 4.6 Redis
 
-Redis 7 is used by the local Compose configuration. The inspected REST API initializes a Redis-backed rate limiter, and the Integrations service depends on Redis.
+Redis 7 is used by the local Compose configuration. Source call sites show Redis use for the REST API rate limiter, Chat's expiring working-memory state, RAG retrieval caching, Integrations response caching, and short-lived OAuth state/token mappings.
 
-Confirm the complete Redis configuration contract against the service settings and connection code, including:
+| Variable name | Purpose | Required status |
+|---|---|---|
+| `REDIS_URL` | Redis connection URL used by application clients | Optional environment override; a reachable Redis instance is required for features that depend on it |
+| `REDIS_HOST`, `REDIS_PORT` | Redis host and port in Compose configuration | Optional when Compose defaults are accepted |
+| `LIMITER_REDIS_URI` | Redis connection used by the REST API rate limiter | Optional environment override; Redis must be reachable when the limiter is enabled |
+| `MEMORY_TTL` | Lifetime of Chat's expiring Redis memory state | Optional; application default applies when unset |
 
-- Connection URL and authentication.
-- Database index and timeout behavior.
-- Reconnection and failure behavior.
-- Production persistence requirements, where applicable.
-
-Do not assume every service uses Redis for the same purpose merely because Redis is available on the Compose network.
+Verify authentication, database index, timeout, reconnection, cache failure behavior, and production persistence requirements against the active environment. Do not assume every service uses Redis for the same purpose merely because Redis is available on the Compose network.
 
 ### 4.7 Integrations and OAuth
 
@@ -241,13 +268,23 @@ For provider credentials and OAuth flows:
 - Confirm token encryption, storage, refresh, and revocation behavior.
 - Verify that token-persistence calls reach an actual server and a mounted endpoint.
 
-The inspected User application entry point starts a RabbitMQ listener. The existence of an OAuth-related router in the codebase does not, by itself, prove the User process exposes its HTTP endpoints. Verify route mounting and the server arrangement before relying on token-persistence behavior.
+The inspected User application entry point starts a RabbitMQ listener. The existence of an OAuth-related router in the codebase does not, by itself, prove the User process exposes its HTTP endpoints. The Gmail client still references a User-service HTTP token-persistence path; align that caller with a mounted server or the worker contract before relying on token save/refresh behavior.
+
+The RAG worker also reads `RAG_SIG_REQUIRED` and `INTERNAL_SECRET` to validate HMAC signatures on incoming RabbitMQ messages. `RAG_SIG_REQUIRED` defaults to `false`; in that mode, missing or invalid signatures are logged but the message is accepted. In addition, if `INTERNAL_SECRET` is blank or equals the source placeholder `change-me-internal-secret`, the verifier accepts the message without checking the signature even when `RAG_SIG_REQUIRED=true`. The placeholder string is documented here only to identify the unsafe source default; never use it as a deployed secret.
+
+!!! danger "RAG message-signature enforcement is not enabled by the source defaults"
+    Configure a non-placeholder `INTERNAL_SECRET` consistently for the publisher and RAG consumer, set `RAG_SIG_REQUIRED=true`, and verify rejection of missing and invalid signatures in an isolated environment. A setting name or successful RabbitMQ connection does not prove that message authentication is enforced.
+
+| Variable name | Purpose | Required status |
+|---|---|---|
+| `RAG_SIG_REQUIRED` | Requires valid HMAC signatures on incoming RAG RabbitMQ messages | Optional; defaults to `false` (warn-and-accept) and must be explicitly enabled for enforcement |
+| `INTERNAL_SECRET` | Shared secret used to sign and verify internal RabbitMQ message signatures | Must be set to a non-placeholder value for signature verification; never document its value |
 
 ### 4.8 Encryption configuration
 
 The inspected User worker invokes `assert_encryption_key()` during startup. This indicates that encryption configuration is important to the User service's initialization.
 
-Before documenting the exact encryption variable or algorithm, inspect the implementation that defines the key, validates it, and performs encryption or decryption.
+The User service reads `TOKEN_ENCRYPTION_KEY`; OAuth token fields are stored in encrypted form by the shared model layer. The key must be supplied through the deployment environment and must not be logged or committed. Confirm rotation and recovery procedures before production use.
 
 Production requirements:
 
@@ -264,7 +301,7 @@ Do not replace an existing encryption key casually. Previously encrypted data ma
 
 === "Local development"
 
-    Local development may use local service ports and development-only credentials. The inspected Compose defaults include a PostgreSQL password of `postgres` and RabbitMQ credentials of `guest` / `guest`. These values are for local development only.
+    Local development uses Compose-provided database and broker configuration. Never reproduce connection strings or credential values in documentation. Use dedicated, non-default secrets for deployed environments.
 
     Before starting the application, verify that:
 

@@ -187,7 +187,7 @@ OAuth issues commonly arise from mismatched redirect URIs, missing permissions, 
 | Integration works locally but fails in production | Environment-specific callback URLs, secrets, network access, configuration |
 
 !!! note "Read-only integration boundary"
-    WhiteLotusAI's intended integration scope is read-only. Troubleshooting must not introduce write operations or bypass authorization checks to make a failing integration appear functional. Verify the applicable tool registry and enforcement logic before changing integration behavior.
+    Read-only access is a product/security requirement, not a platform-wide implementation guarantee. Chat dispatch classifies tools as `READ`, `WRITE`, `DESTRUCTIVE`, or `UTILITY` and requires confirmation for the latter two categories. Direct Integrations HTTP routes include mutations and are not proven to share that confirmation gate. Do not use a direct write route as a troubleshooting workaround; verify the route, policy coverage, and provider side effects first.
 
 ## 7. AI orchestration and tool execution failures
 
@@ -347,7 +347,7 @@ Before closing an issue:
 
 1. Confirm that the original failure can no longer be reproduced under the same conditions.
 2. Run relevant regression tests and verify affected service interactions.
-3. Confirm that authentication, authorization, and read-only restrictions remain enforced.
+3. Confirm authentication and authorization, and record whether the tested execution path is covered by the Chat confirmation gate or a separately verified server-side read-only control.
 4. Record the root cause, corrective action, and verification evidence.
 5. Add a regression test or monitoring improvement where appropriate.
 6. Update this guide when the investigation reveals a recurring failure mode or a change to the supported architecture.

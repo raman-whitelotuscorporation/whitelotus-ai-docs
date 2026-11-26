@@ -402,14 +402,19 @@ The file-ingestion handler:
 - Accepts an optional `source` form field.
 - Uses the original filename as the source label when no source is supplied.
 - Validates that the source label is non-empty and no longer than 255 characters.
-- Checks the filename extension against `SUPPORTED_EXTENSIONS`.
-- Applies a configured maximum file size through `MAX_DOCUMENT_SIZE_MB`.
+- Checks the filename extension against the `SUPPORTED_EXTENSIONS` set in `rest_api/package/app/document_extractor.py`.
+- Applies a maximum upload size from `MAX_DOCUMENT_SIZE_MB`; the REST API settings default is `20` MB.
+- Rejects legacy binary `.doc`, `.xls`, and `.ppt` files with a conversion-to-modern-format error.
 - Attempts to extract text from the uploaded file.
 
 The inspected source includes error responses for unsupported file types, oversized files, unreadable files, empty extracted text, and duplicate documents.
 
-!!! warning "Do not assume deployment limits"
-    Verify the actual `SUPPORTED_EXTENSIONS` values and configured `MAX_DOCUMENT_SIZE_MB` in the current source and deployment environment before publishing fixed values.
+**Source-declared supported extensions:** `.pdf`, `.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.xml`, `.html`, `.htm`, `.rtf`, `.eml`, `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, and `.tif`.
+
+The default REST API upload limit is `20` MB (`MAX_DOCUMENT_SIZE_MB`); the environment can override it. The extractor also rejects archives with more than 3,000 members or more than 150 MiB of uncompressed archive content. These archive limits are source constants, not environment variables.
+
+!!! warning "Deployment-specific upload limit"
+    The `20` MB value is the source default, not proof of the value configured in a deployed environment. Check `MAX_DOCUMENT_SIZE_MB` in the target deployment before relying on the effective limit.
 
 ### :material-file-upload-outline: File-ingestion flow
 

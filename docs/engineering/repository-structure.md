@@ -262,66 +262,36 @@ The chat service owns conversation processing and AI orchestration. Its exact im
 
 When auditing orchestration, locate the following responsibilities:
 
-- **Safety and context preparation:** Input handling, safety checks, and conversation context.
-- **Intent classification and routing:** Selection of the appropriate processing path.
-- **Authorization:** Server-side verification of the user's identity and permissions.
-- **Tool registration:** Declaration of available tools and supported operations.
-- **Tool dispatch:** Selection and invocation of authorized operations.
-- **Model invocation:** Construction of model inputs and processing of responses.
-- **Response formatting:** Normalization of results and user-facing output.
-- **Streaming and errors:** Event delivery, cancellation, and failure handling.
-- **Regression tests:** Coverage for routing, authorization, tool execution, and streaming.
+- **Graph entry:** `load_context` normalizes the request and structured UI action payload; it does not classify natural-language intent.
+- **Model-driven agent loop:** `agent_loop` interprets the natural-language request, invokes the model, and iterates through eligible tool calls and results.
+- **Authorization and approval:** The central dispatch path resolves tenant/user permission overrides and requires a matching pending approval for `WRITE` and `DESTRUCTIVE` tools.
+- **Tool registration and limits:** The registry declares tools and applies per-tool rate limits and execution timeouts.
+- **Response delivery:** The `llm` node produces the final response used by the SSE streaming path.
+- **Regression tests:** Tests cover planner behavior, authorization, confirmation, tool execution, time handling, and streaming; file presence does not establish that they have passed.
 
 ```mermaid
-%%{init: {
-  "flowchart": {
-    "htmlLabels": true,
-    "nodeSpacing": 50,
-    "rankSpacing": 65,
-    "useMaxWidth": true
-  },
-  "themeVariables": {
-    "fontSize": "18px",
-    "lineColor": "#9CA3AF"
-  }
-}}%%
-
 flowchart TD
-    INPUT["Incoming\n Chat\n Request"]
-    SAFETY["Safety\n and\n Context"]
-    INTENT["Intent\n Classification"]
-    AUTH["Server-Side\n Authorization"]
-    DISPATCH["Tool Registry\n and\n Dispatch"]
-    EXEC["Authorized\n Operation"]
-    MODEL["Model\n Processing"]
-    FORMAT["Response\n Formatting"]
-    OUTPUT["Response\n or\n Stream"]
+    Input["Chat request"] --> Context["load_context"]
+    Context --> Agent["agent_loop<br/>model-driven tool selection"]
+    Agent --> Tool{"Tool call?"}
+    Tool -->|Yes| Gate["Permission and approval gate"]
+    Gate --> Registry["Tool registry dispatch"]
+    Registry --> Result["Tool result"]
+    Result --> Agent
+    Tool -->|No / final| Respond["llm response node"]
+    Respond --> Output["SSE response"]
 
-    INPUT --> SAFETY
-    SAFETY --> INTENT
-    INTENT --> AUTH
-    AUTH --> DISPATCH
-    DISPATCH --> EXEC
-    EXEC --> MODEL
-    MODEL --> FORMAT
-    FORMAT --> OUTPUT
-
-    %% Pastel fills with category-specific colored outlines.
-
-    classDef boundary fill:#EDE9FE,stroke:#7C3AED,stroke-width:1.5px,color:#3B267A
-    classDef execution fill:#E8F0FE,stroke:#2563EB,stroke-width:1.5px,color:#23345B
-    classDef output fill:#DDF5E5,stroke:#059669,stroke-width:1.5px,color:#16452B
-
-    class INPUT,SAFETY,INTENT,AUTH boundary
-    class DISPATCH,EXEC,MODEL,FORMAT execution
-    class OUTPUT output
-
-    %% Neutral connectors remain legible across themes.
-
+    classDef boundary fill:#EDE9FE,stroke:#7C3AED,color:#3B267A
+    classDef execution fill:#E8F0FE,stroke:#2563EB,color:#23345B
+    classDef output fill:#DDF5E5,stroke:#059669,color:#16452B
+    class Input boundary
+    class Context,Agent,Registry,Result execution
+    class Tool,Gate boundary
+    class Respond,Output output
     linkStyle default stroke:#9CA3AF,stroke-width:1.3px
 ```
 
-> **Diagram note:** This is an illustrative investigation model, not a verified representation of the exact production graph, node order, or error branches. Confirm the actual execution sequence in the current implementation.
+> **Diagram note:** The graph nodes and edges are source-backed by `chat/package/app/agent/graph.py`. Tool selection and repeated tool calls occur inside `agent_loop`; the diagram omits internal planner substeps and runtime failure branches.
 
 !!! warning "Tool registration is not authorization"
 
@@ -395,7 +365,7 @@ Map the test suites to the behaviors and boundaries they verify. The following c
 | Integration tests | Verify interactions with databases and dependent services |
 | Contract tests | Verify service and provider interface expectations |
 | Security tests | Verify authentication, authorization, and credential protection |
-| Routing tests | Verify intent classification and tool selection |
+| Agent-loop tests | Verify model-driven request interpretation, tool selection, tool-result continuation, and final response delivery |
 | Read-only regression tests | Verify that prohibited provider write operations are rejected |
 | RAG tests | Verify retrieval relevance and document-access isolation |
 | Streaming tests | Verify event delivery, cancellation, and error termination |

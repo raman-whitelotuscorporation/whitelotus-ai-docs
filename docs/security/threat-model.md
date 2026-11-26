@@ -9,6 +9,10 @@ description: Security threats, trust boundaries, read-only enforcement requireme
 > **Scope:** AI orchestration, authentication, authorization, integrations, data handling, and deployment security  
 > **Verification:** Required controls must be verified against source code, automated tests, and deployed configuration before they can be considered implemented.
 
+!!! warning "Current integration enforcement boundary"
+
+    The Chat tool-dispatch path uses `READ`, `WRITE`, `DESTRUCTIVE`, and `UTILITY` permission categories; `WRITE` and `DESTRUCTIVE` default to confirmation and unknown categories are denied. The direct Integrations HTTP application also registers provider mutation routes. Do not infer a platform-wide read-only security boundary from the Chat confirmation flow.
+
 ## 1. Purpose
 
 This document identifies security threats affecting WhiteLotusAI and defines the mitigations, verification activities, and evidence required to manage them.
@@ -156,6 +160,7 @@ The following register defines the baseline threats and the minimum expected mit
 | TM-12 | Sensitive-data leakage | Full provider messages are logged without an operational need. | Minimize collected data, redact sensitive fields, and enforce retention limits. |
 | TM-13 | Dependency compromise | A vulnerable package introduces credential exposure or code execution. | Scan dependencies, review upgrades, and control build inputs. |
 | TM-14 | Misleading security status | Documentation claims a control is implemented without evidence. | Track evidence, test results, owners, and explicit verification status. |
+| TM-15 | Unauthenticated or weakly authenticated RAG messages | An internal publisher sends a message without a valid HMAC signature, while the RAG consumer accepts it in warn-only mode or when the shared secret is a placeholder. | Configure a non-placeholder shared secret, set `RAG_SIG_REQUIRED=true`, and test rejection of missing and invalid signatures. |
 
 ### :material-shield-alert-outline: Threat prioritization
 

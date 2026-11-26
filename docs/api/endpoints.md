@@ -137,8 +137,8 @@ flowchart TB
 
     | Method | Path | Purpose |
     |---|---|---|
-    | `GET` | `/health` | Gateway health response |
-    | `GET` | `/` | Gateway root response |
+    | `GET` | `/api/health` | Gateway health response |
+    | `GET` | `/api/` | Gateway root response |
 
     Confirm the effective health and root URLs in the running deployment, including any configured route prefix.
 
@@ -148,6 +148,7 @@ flowchart TB
 
     | Method | Path | Purpose |
     |---|---|---|
+    | `GET` | `/api/auth/oauth-code` | Retrieve the OAuth code flow response |
     | `POST` | `/api/auth/register` | Register a user |
     | `POST` | `/api/auth/login` | Authenticate a user |
     | `POST` | `/api/auth/refresh` | Refresh authentication tokens |
@@ -205,7 +206,38 @@ flowchart TB
 
     Ingestion, deletion, and publication may change application state. Verify document ownership, ingestion validation, publication semantics, and applicable permissions in the handlers.
 
-=== "**3.7 Chat and proxy routing**"
+=== "**3.8 Organizations**"
+
+    **Source:** `rest_api/package/app/api/organizations.py`
+
+    | Method | Path | Purpose |
+    |---|---|---|
+    | `GET` | `/api/organizations/me` | Retrieve the caller's organization |
+    | `GET` | `/api/organizations/members` | List organization members |
+    | `GET` | `/api/organizations/invitations` | List invitations |
+    | `POST` | `/api/organizations/invitations` | Create an invitation |
+    | `POST` | `/api/organizations/invitations/{invitation_id}/reissue` | Reissue an invitation |
+    | `PUT` | `/api/organizations/members/{user_id}/role` | Change a member role |
+    | `DELETE` | `/api/organizations/members/{user_id}` | Remove a member |
+
+    The router applies `JWTBearer`. Invitation and membership administration also checks the caller's organization role. Verify tenant isolation and enforcement in the User worker.
+
+=== "**3.9 User memory**"
+
+    **Source:** `rest_api/package/app/api/memory.py`
+
+    | Method | Path | Purpose |
+    |---|---|---|
+    | `GET` | `/api/memory` | List durable user memories |
+    | `POST` | `/api/memory` | Create a memory |
+    | `PATCH` | `/api/memory/{memory_id}` | Update a memory |
+    | `DELETE` | `/api/memory/{memory_id}` | Delete one memory |
+    | `DELETE` | `/api/memory` | Clear memories for the caller |
+    | `PUT` | `/api/memory/enabled` | Change the memory-enabled setting |
+
+    The router applies `JWTBearer` and delegates to the Session worker through RabbitMQ. It is distinct from Chat's Redis-backed expiring working-memory ledger.
+
+=== "**3.10 Chat and proxy routing**"
 
     **Sources:**
 
@@ -272,9 +304,25 @@ The following tabs group the documented integration routes by provider. They are
     | `GET` | `/api/integrations-svc/jira/auth` | Start Jira OAuth |
     | `GET` | `/api/integrations-svc/jira/callback` | Handle Jira OAuth callback |
     | `GET` | `/api/integrations-svc/jira/projects` | List Jira projects |
+    | `GET` | `/api/integrations-svc/jira/workspaces` | List Jira workspaces |
+    | `PUT` | `/api/integrations-svc/jira/workspace` | Update the selected workspace |
+    | `GET` | `/api/integrations-svc/jira/projects/page` | Retrieve a page of projects |
     | `GET` | `/api/integrations-svc/jira/issues` | Search or list Jira issues |
+    | `GET` | `/api/integrations-svc/jira/issues/page` | Retrieve a page of issues |
+    | `GET` | `/api/integrations-svc/jira/user/resolve` | Resolve a Jira user |
+    | `GET` | `/api/integrations-svc/jira/sprints/page` | Retrieve a page of sprints |
+    | `GET` | `/api/integrations-svc/jira/boards/page` | Retrieve a page of boards |
     | `GET` | `/api/integrations-svc/jira/issue/{issue_key}` | Retrieve a Jira issue |
+    | `GET` | `/api/integrations-svc/jira/issue/{issue_key}/transitions` | List available issue transitions |
     | `POST` | `/api/integrations-svc/jira/issue` | Create a Jira issue |
+    | `PUT` | `/api/integrations-svc/jira/issue/{issue_key}` | Update a Jira issue |
+    | `POST` | `/api/integrations-svc/jira/issue/{issue_key}/transition` | Transition a Jira issue |
+    | `POST` | `/api/integrations-svc/jira/issue/{issue_key}/comment` | Add an issue comment |
+    | `DELETE` | `/api/integrations-svc/jira/issue/{issue_key}` | Delete a Jira issue |
+    | `GET` | `/api/integrations-svc/jira/sprints/{sprint_id}/issues/page` | Retrieve sprint issues |
+    | `GET` | `/api/integrations-svc/jira/issue/{issue_key}/changelog/page` | Retrieve issue changelog |
+    | `GET` | `/api/integrations-svc/jira/issue/{issue_key}/links/page` | Retrieve issue links |
+    | `GET` | `/api/integrations-svc/jira/epics/{epic_key}/children/page` | Retrieve epic child issues |
 
     !!! info "More details"
         Visit the [:material-jira: Jira Integration](../integrations/jira.md).
@@ -287,7 +335,15 @@ The following tabs group the documented integration routes by provider. They are
     | `GET` | `/api/integrations-svc/slack/callback` | Handle Slack OAuth callback |
     | `GET` | `/api/integrations-svc/slack/channels` | List Slack channels |
     | `GET` | `/api/integrations-svc/slack/history` | Retrieve channel history |
+    | `GET` | `/api/integrations-svc/slack/channels/page` | Retrieve a page of channels |
+    | `GET` | `/api/integrations-svc/slack/history/page` | Retrieve a page of channel history |
+    | `GET` | `/api/integrations-svc/slack/search/page` | Search messages with pagination |
+    | `GET` | `/api/integrations-svc/slack/thread-replies/page` | Retrieve paginated thread replies |
+    | `GET` | `/api/integrations-svc/slack/user` | Retrieve Slack user information |
+    | `GET` | `/api/integrations-svc/slack/channel-info` | Retrieve channel information |
     | `POST` | `/api/integrations-svc/slack/message` | Send a Slack message |
+    | `PATCH` | `/api/integrations-svc/slack/message` | Update a Slack message |
+    | `DELETE` | `/api/integrations-svc/slack/message` | Delete a Slack message |
 
     !!! info "More details"
         Visit the [:material-slack: Slack Integration](../integrations/slack.md).
@@ -301,13 +357,18 @@ The following tabs group the documented integration routes by provider. They are
     | `GET` | `/api/integrations-svc/google_drive/files` | List or search files |
     | `GET` | `/api/integrations-svc/google_drive/file/{file_id}` | Retrieve file information or content |
     | `GET` | `/api/integrations-svc/google_drive/search` | Search files |
+    | `GET` | `/api/integrations-svc/google_drive/files/page` | Retrieve a page of files |
+    | `GET` | `/api/integrations-svc/google_drive/permissions/page` | Retrieve a page of permissions |
     | `POST` | `/api/integrations-svc/google_drive/files/create` | Create a file |
     | `PATCH` | `/api/integrations-svc/google_drive/file/{file_id}` | Update a file |
+    | `PUT` | `/api/integrations-svc/google_drive/file/{file_id}/content` | Replace file content |
     | `POST` | `/api/integrations-svc/google_drive/file/{file_id}/copy` | Copy a file |
     | `PATCH` | `/api/integrations-svc/google_drive/file/{file_id}/move` | Move a file |
     | `GET` | `/api/integrations-svc/google_drive/file/{file_id}/permissions` | List file permissions |
     | `POST` | `/api/integrations-svc/google_drive/file/{file_id}/permissions` | Create a file permission |
     | `DELETE` | `/api/integrations-svc/google_drive/file/{file_id}/permissions/{permission_id}` | Delete a file permission |
+    | `GET` | `/api/integrations-svc/google_drive/file/{file_id}/content` | Retrieve file content |
+    | `GET` | `/api/integrations-svc/google_drive/spreadsheet/{file_id}/values` | Retrieve spreadsheet values |
 
     !!! info "More details: Visit the [:material-google-drive: Google Drive Integration](../integrations/google-drive.md)."   
 
@@ -323,10 +384,16 @@ The following tabs group the documented integration routes by provider. They are
     | `GET` | `/api/integrations-svc/gmail/thread/{thread_id}` | Retrieve a thread |
     | `GET` | `/api/integrations-svc/gmail/message/{message_id}/attachments` | List message attachments |
     | `GET` | `/api/integrations-svc/gmail/message/{message_id}/attachment/{attachment_id}` | Download an attachment |
+    | `GET` | `/api/integrations-svc/gmail/message/{message_id}/attachment/{attachment_id}/text` | Extract attachment text |
     | `GET` | `/api/integrations-svc/gmail/labels` | List labels |
+    | `GET` | `/api/integrations-svc/gmail/labels/page` | Retrieve a page of labels |
     | `GET` | `/api/integrations-svc/gmail/label/{label}` | Retrieve label statistics |
     | `GET` | `/api/integrations-svc/gmail/stats` | Retrieve inbox statistics |
     | `GET` | `/api/integrations-svc/gmail/health` | Check Gmail integration health |
+    | `GET` | `/api/integrations-svc/gmail/profile` | Retrieve the connected Gmail profile |
+    | `GET` | `/api/integrations-svc/gmail/inbox/page` | Retrieve a page of inbox messages |
+    | `GET` | `/api/integrations-svc/gmail/search/page` | Retrieve a page of search results |
+    | `GET` | `/api/integrations-svc/gmail/threads/search/page` | Search threads with pagination |
     | `GET` | `/api/integrations-svc/gmail/drafts` | List drafts |
     | `POST` | `/api/integrations-svc/gmail/draft` | Create a draft |
     | `POST` | `/api/integrations-svc/gmail/send` | Send an email |
@@ -338,6 +405,9 @@ The following tabs group the documented integration routes by provider. They are
     | `POST` | `/api/integrations-svc/gmail/message/{message_id}/archive` | Archive a message |
     | `POST` | `/api/integrations-svc/gmail/message/{message_id}/trash` | Move a message to trash |
     | `POST` | `/api/integrations-svc/gmail/message/{message_id}/star` | Change message star state |
+    | `PUT` | `/api/integrations-svc/gmail/draft/{draft_id}` | Update a draft |
+    | `DELETE` | `/api/integrations-svc/gmail/draft/{draft_id}` | Delete a draft |
+    | `DELETE` | `/api/integrations-svc/gmail/message/{message_id}` | Delete a message |
 
     The `max_results`, search, and other query parameters should be documented alongside their request schemas in a dedicated Gmail API reference.
 
@@ -350,7 +420,11 @@ The following tabs group the documented integration routes by provider. They are
     | `GET` | `/api/integrations-svc/google_cal/auth` | Start Google Calendar OAuth |
     | `GET` | `/api/integrations-svc/google_cal/callback` | Handle Google Calendar OAuth callback |
     | `GET` | `/api/integrations-svc/google_cal/events` | List calendar events |
+    | `GET` | `/api/integrations-svc/google_cal/events/page` | Retrieve a page of calendar events |
+    | `GET` | `/api/integrations-svc/google_cal/calendars/page` | Retrieve a page of calendars |
+    | `GET` | `/api/integrations-svc/google_cal/event/{event_id}` | Retrieve a calendar event |
     | `POST` | `/api/integrations-svc/google_cal/events` | Create a calendar event |
+    | `PATCH` | `/api/integrations-svc/google_cal/events/{event_id}` | Update a calendar event |
     | `DELETE` | `/api/integrations-svc/google_cal/events/{event_id}` | Delete a calendar event |
 
     !!! info "More details: Visit the [:material-calendar: Google Calendar Integration](../integrations/google-calendar.md)."
@@ -364,11 +438,23 @@ The following tabs group the documented integration routes by provider. They are
     | `GET` | `/api/integrations-svc/teams/teams` | List teams |
     | `GET` | `/api/integrations-svc/teams/channels` | List team channels |
     | `GET` | `/api/integrations-svc/teams/messages` | Retrieve channel messages |
+    | `GET` | `/api/integrations-svc/teams/messages/replies/page` | Retrieve paginated message replies |
+    | `GET` | `/api/integrations-svc/teams/chats/page` | Retrieve a page of chats |
+    | `GET` | `/api/integrations-svc/teams/chats/messages/page` | Retrieve a page of chat messages |
     | `GET` | `/api/integrations-svc/teams/token` | Retrieve a Teams token through the integration handler |
     | `GET` | `/api/integrations-svc/teams/me` | Retrieve current-user information |
     | `GET` | `/api/integrations-svc/teams/members` | List team members |
     | `GET` | `/api/integrations-svc/teams/search` | Search Teams messages |
     | `POST` | `/api/integrations-svc/teams/message` | Send a Teams message |
+    | `PATCH` | `/api/integrations-svc/teams/message` | Update a Teams message |
+    | `DELETE` | `/api/integrations-svc/teams/message` | Delete a Teams message |
+    | `GET` | `/api/integrations-svc/teams/teams/page` | Retrieve a page of teams |
+    | `GET` | `/api/integrations-svc/teams/channels/page` | Retrieve a page of channels |
+    | `GET` | `/api/integrations-svc/teams/messages/page` | Retrieve a page of messages |
+    | `GET` | `/api/integrations-svc/teams/resolve` | Resolve a Teams resource/user |
+    | `GET` | `/api/integrations-svc/teams/members/page` | Retrieve a page of team members |
+    | `GET` | `/api/integrations-svc/teams/user` | Retrieve Teams user information |
+    | `GET` | `/api/integrations-svc/teams/search/page` | Search Teams messages with pagination |
 
     !!! danger "Token-bearing endpoint"
 

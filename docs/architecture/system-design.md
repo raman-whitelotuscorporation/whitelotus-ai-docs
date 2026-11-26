@@ -54,7 +54,7 @@ The system uses synchronous HTTP communication for web-facing and service API op
 | Integrations application | FastAPI | Exposes integration, webhook, MCP, and OAuth-related functionality |
 | Message processing | RabbitMQ | Supports worker consumption and request/reply operations |
 | Relational and vector infrastructure | PostgreSQL with pgvector support | Provides configured database infrastructure; actual persistence paths require verification |
-| Caching and rate limiting | Redis | Supports gateway rate limiting and potentially other explicitly configured cache operations |
+| Caching and rate limiting | Redis | Supports gateway rate limiting, Chat memory, RAG/Integrations caches, and temporary OAuth state |
 | Container orchestration | Docker Compose | Defines local and production-oriented service configurations |
 | Edge and TLS configuration | Nginx and Certbot | Supports reverse-proxy and certificate-management deployment configuration |
 
@@ -97,7 +97,7 @@ flowchart TB
     end
 
     subgraph Infrastructure["Supporting Infrastructure"]
-        Redis[("Redis<br/>Rate-Limiting \n Support")]
+        Redis[("Redis<br/>Rate Limits,<br/>Caches and Temporary State")]
         Database[("PostgreSQL \n + \n pgvector")]
     end
 
@@ -152,10 +152,10 @@ flowchart TB
 
 1. The browser loads the Next.js frontend.
 2. The frontend sends API requests to the configured gateway base URL.
-3. The FastAPI gateway handles explicit API routes and then applies its configured proxy behavior for applicable unmatched requests.
+3. The FastAPI gateway handles explicitly mounted API routers first. Session, RAG, Organization, and User Memory handlers dispatch to message workers over RabbitMQ; the catch-all HTTP proxy handles only paths not matched by those routers.
 4. The gateway, Chat service, and Integrations service participate in selected RabbitMQ workflows.
 5. User, Session, and RAG workers process messages through the shared listener and handler infrastructure.
-6. Redis supports the gateway's configured rate-limiting functionality.
+6. Redis supports gateway rate limiting, Chat working memory, RAG retrieval caching, Integrations response caching, and temporary OAuth state.
 7. PostgreSQL with pgvector is configured as database infrastructure, while the precise schema and persistence relationships remain subject to verification.
 
 The diagram describes the logical design baseline. It is not a network topology, deployment guarantee, or end-to-end execution trace.
@@ -174,7 +174,7 @@ The diagram describes the logical design baseline. It is not a network topology,
 | Session worker | Session-related message handling | RabbitMQ consumer and replies | Verify supported methods and request/reply contracts |
 | RAG worker | Document ingestion, retrieval, and document-management operations | RabbitMQ and vector-store initialization | Verify persistence, retrieval, and message contracts |
 | PostgreSQL with pgvector | Relational and vector-capable database infrastructure | Database connections, as configured | Verify models, migrations, and actual consumers |
-| Redis | Rate limiting and configured supporting operations | Redis client connections | Verify connection settings, key usage, and failure behavior |
+| Redis | Rate limiting, expiring memory, retrieval/provider caches, and temporary OAuth state | Redis client connections | Verify connection settings, TTLs, key isolation, and failure behavior |
 | RabbitMQ | Message transport and request/reply | Exchanges, queues, routing keys, and correlation identifiers | Verify routing, acknowledgements, retries, and recovery behavior |
 
 ### 4.2 REST API gateway
@@ -264,7 +264,7 @@ The inspected startup sequence is:
 
 The configured responsibilities include document ingestion, retrieval, and document-management operations through message handlers.
 
-The exact vector-store implementation, database schema, embedding configuration, and runtime persistence guarantees require further inspection.
+The inspected RAG source uses FastEmbed and PostgreSQL/pgvector. It initializes the configured vector table, `vector` and `pg_trgm` extensions, an HNSW cosine index, and document/user lookup indexes. The defaults are `BAAI/bge-small-en-v1.5` and dimension `384`; the deployed DSN, model download, active table/index state, tenant filtering, and persistence behavior still require environment-level verification.
 
 ## 5. Inter-Service Communication
 
@@ -276,7 +276,7 @@ HTTP is used for frontend-to-gateway requests and for APIs exposed by FastAPI ap
 
 The Integrations service also calls Chat endpoints for MCP tool-schema discovery and tool dispatch.
 
-The gateway defines HTTP proxy mappings for multiple services. However, the inspected User, Session, and RAG entry points are message consumers, which creates an interface-alignment question for corresponding proxy paths.
+The gateway mounts explicit Session, RAG, Organization, and Memory routers before the catch-all proxy. These handlers use RabbitMQ request/reply calls to the User, Session, and RAG workers. The catch-all proxy still has configured HTTP upstream mappings for `/chat`, `/session`, `/rag`, `/user`, and `/integrations`, but explicit API handlers take precedence for their registered paths. The HTTP fallbacks targeting worker prefixes remain an interface-alignment item because the current User, Session, and RAG entry points do not start HTTP servers.
 
 #### HTTP verification checklist
 
@@ -383,8 +383,8 @@ Neither transport should be considered reliable solely because its client librar
 
 | Dependency | Configured technology | Primary role | Outstanding verification |
 | --- | --- | --- | --- |
-| Relational database | `pgvector/pgvector:pg16` | Relational and vector-capable storage | Models, migrations, schemas, indexes, and service access |
-| Cache and rate limiting | Redis 7 | Gateway rate limiting and configured supporting operations | Key design, expiration, failure behavior, and other usage |
+| Relational and vector database | `pgvector/pgvector:pg16` | SQLAlchemy relational records and RAG document chunks through pgvector | Verify applied migrations, live extensions/indexes, backup, and restore |
+| Cache and rate limiting | Redis 7 | REST API rate limiting, Chat memory, RAG/Integrations caches, and temporary OAuth state | Verify active TTLs, Redis failure behavior, and deployed durability |
 | Message broker | RabbitMQ 3.13 management image | Inter-service messaging | Exchanges, queues, bindings, acknowledgements, and recovery |
 | Application containers | Docker Compose | Local and production-oriented orchestration | Environment parity, dependency readiness, and startup order |
 | Reverse proxy | Nginx | Reverse-proxy configuration | Route forwarding, headers, TLS, and access restrictions |
@@ -394,24 +394,15 @@ Versions and image references above describe the inspected configuration baselin
 
 ### 6.2 PostgreSQL and pgvector
 
-The Docker Compose configuration uses `pgvector/pgvector:pg16`.
+The Docker Compose configuration uses `pgvector/pgvector:pg16`. SQLAlchemy model declarations are present in `sharedlib/sharedlib/db/models.py`; User and Session maintain Alembic migration histories. The RAG worker initializes pgvector extensions, the configured vector table, an HNSW cosine index, and document/user lookup indexes. The embedding defaults are `BAAI/bge-small-en-v1.5` and dimension `384`.
 
-This establishes the configured database image but does not establish the complete database design or which application services access specific tables.
-
-The database architecture reference should be based on verified:
-
-- ORM models and table definitions.
-- Migration history and current schema.
-- Primary and foreign key relationships.
-- Vector dimensions and index configuration.
-- Transaction boundaries and persistence ownership.
-- Database connection settings for each service.
+The relational and vector schema are distinct: relational models include `documents`, while RAG chunk content and embeddings are stored in the pgvector table configured by `PGVECTOR_TABLE`. Inspect migrations and runtime database state before declaring a deployment schema current.
 
 ### 6.3 Redis
 
-The Docker Compose configuration uses Redis 7. The REST API initializes a Redis-backed rate limiter during application startup.
+The Docker Compose configuration uses Redis 7. The REST API initializes a Redis-backed rate limiter. Chat uses Redis for versioned, expiring memory state, with compare-and-set updates and a bounded ledger. RAG uses Redis for retrieval caching; Integrations uses it for selected response caching and temporary OAuth state. Durable conversation summaries and categorized user memories are represented by PostgreSQL models; they are not the same store as Redis working memory.
 
-Other Redis responsibilities should be documented only after inspecting the relevant clients, call sites, key prefixes, expiration policies, and failure handling.
+Verify the effective `MEMORY_TTL`, memory entry limit, and rate-limit configuration in the deployed environment.
 
 ### 6.4 RabbitMQ
 
@@ -463,19 +454,19 @@ For related configuration details, see [:material-file-cog-outline: Configuratio
 
 ## 8. Known Design Risks and Open Questions
 
-The following register captures outstanding issues in the source-inspected baseline. These are investigation items, not assertions that every affected workflow is broken.
+The following register distinguishes confirmed source boundaries from the operational and security work that remains.
 
-| ID | Area | Observation | Required action |
-| --- | --- | --- | --- |
-| SD-01 | User HTTP interface | The inspected User entry point runs a RabbitMQ listener; OAuth handlers define an `APIRouter`. | Identify whether an application mounts and serves the router. |
-| SD-02 | Session HTTP interface | The inspected Session entry point runs a RabbitMQ listener. | Establish whether configured Session proxy paths are intended and reachable. |
-| SD-03 | RAG HTTP interface | The inspected RAG entry point runs a RabbitMQ listener. | Establish whether configured RAG proxy paths are intended and reachable. |
-| SD-04 | OAuth token persistence | The Gmail client sends an HTTP request to the User service. | Verify endpoint availability and the intended transport. |
-| SD-05 | Handler registry | Worker handlers are registered through imports. | Validate supported methods, payloads, and unknown-method behavior. |
-| SD-06 | Database design | PostgreSQL with pgvector is configured. | Verify models, migrations, schemas, and actual persistence paths. |
-| SD-07 | CORS | Chat permits all origins while allowing credentials. | Review allowed origins and production security requirements. |
-| SD-08 | Production TLS | Nginx and Certbot are configured. | Verify certificate issuance, TLS configuration, and renewal. |
-| SD-09 | Readiness checks | Container health checks inspect Python process presence. | Determine whether checks accurately reflect service readiness. |
+| ID | Area | Source finding | Required action |
+|---|---|---|---|
+| SD-01 | User HTTP interface | User entry point starts a RabbitMQ listener; it does not mount an HTTP router. | Reconcile the Gmail token-persistence HTTP call with the worker-based User entry point. |
+| SD-02 | Session HTTP interface | Session entry point starts a RabbitMQ listener; no HTTP server is started there. | Remove or correct callers that expect an HTTP Session endpoint, or implement a separate HTTP server deliberately. |
+| SD-03 | RAG HTTP interface | RAG entry point starts a RabbitMQ listener; no HTTP server is started there. | Reconcile any gateway proxy/configuration path targeting the RAG worker. |
+| SD-04 | PostgreSQL schema | Models and Alembic histories exist; RAG initializes pgvector storage. | Verify applied migration revisions, database roles, and deployment schema. |
+| SD-05 | Handler registry | Worker handlers are registered through module imports before listener startup. | Test supported methods, payload contracts, unknown-method behavior, and failures. |
+| SD-06 | CORS | Chat and Integrations configure permissive origins in their application setup. | Review allowed origins and credential behavior for production. |
+| SD-07 | TLS and proxy | Nginx config includes HTTP/HTTPS, TLS, and `/`, `/api/`, `/docs/` proxy routes. | Verify certificate issuance/renewal and the deployed public route. |
+| SD-08 | Readiness | Some Compose health checks inspect Python process presence rather than application readiness. | Add or validate meaningful readiness checks and test dependency failures. |
+| SD-09 | Integration mutation boundary | Integrations HTTP handlers expose write and destructive provider operations; chat tool registry uses category-based confirmation. | Verify authorization/confirmation on direct HTTP routes; do not claim platform-wide read-only enforcement. |
 
 !!! tip "Risk management"
 

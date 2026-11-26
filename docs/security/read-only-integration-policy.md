@@ -17,10 +17,10 @@ This policy defines the security boundary for read-only integrations in WhiteLot
 
     Write operations must be rejected at the server-side execution boundary, regardless of the user's request, AI-generated tool arguments, confirmation state, frontend controls, or execution path.
 
-!!! warning "Implementation status"
-    This document defines the required security policy. It does not establish that every control is implemented or that all six integrations have been verified.
+!!! warning "Implementation status — not globally enforced"
+    The inspected Chat permission model defines `READ`, `WRITE`, `DESTRUCTIVE`, and `UTILITY` categories. Its defaults allow `READ` and `UTILITY`, require confirmation for `WRITE` and `DESTRUCTIVE`, and deny unknown categories. Per-user and tenant permission records and pending-action confirmation are part of the Chat dispatch path.
 
-    Treat a control as satisfied only when its implementation has been inspected and the required tests have passed.
+    The Integrations FastAPI application also registers state-changing provider routes. The source does not establish equivalent read-only enforcement on every direct HTTP path. Treat global read-only compliance as **not implemented/ not verified** until direct routes and alternate paths are blocked and negative tests pass.
 
 ## 1. Purpose and scope
 
@@ -38,7 +38,7 @@ This policy applies to:
 - Legacy handlers and alternate execution paths that remain reachable.
 - Security logging, error handling, automated testing, and release approval.
 
-The policy applies regardless of whether an operation originates from a user interface, an API request, an AI-generated tool call, or an internal service.
+The policy requirement applies regardless of whether an operation originates from a user interface, an API request, an AI-generated tool call, or an internal service. Current source evidence shows that enforcement coverage differs between the Chat tool-dispatch path and direct Integrations HTTP routes.
 
 ### 1.1 Security objectives
 

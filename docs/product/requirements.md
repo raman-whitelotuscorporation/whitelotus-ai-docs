@@ -68,7 +68,7 @@ The approved initial behavior is **read-only**. The application may retrieve, se
 Creating, modifying, sending, deleting, sharing, or otherwise changing data in a connected provider is outside the approved initial scope.
 
 !!! danger "Read-only is a release requirement"
-    Existing write-capable tools or API routes must not be interpreted as approved product capabilities. Their presence is an implementation gap until they are disabled or denied and the read-only acceptance tests pass. A confirmation prompt is not a substitute for denying a write operation in the initial read-only release.
+    Existing write-capable tools or API routes must not be interpreted as approved product capabilities. Current source review identifies Chat dispatch categories and confirmation for some write operations, but direct Integrations HTTP routes expose provider mutations and are not proven to share that gate. Their presence is an implementation gap until they are disabled or denied and the read-only acceptance tests pass. A confirmation prompt is not a substitute for denying a write operation in the initial read-only release.
 
 ### 2.3 Scope exclusions
 
@@ -166,7 +166,7 @@ The tables below are the normative functional baseline. Requirement statements u
 | FR-007 | The application shall validate external input and tool arguments against defined schemas and constraints before execution. | Missing-field, invalid-type, malformed-input, and boundary tests. | To verify |
 | FR-008 | The application shall validate model-generated plans and tool arguments before allowing them to influence protected operations. | Invalid, malformed, adversarial, and out-of-scope planner-output tests. | To verify |
 | FR-009 | The application shall dispatch only registered tools that are explicitly permitted for the requested provider, operation, and user. | Tool-registry, authorization, unknown-tool, and cross-provider dispatch tests. | To verify |
-| FR-010 | The application shall return a controlled response when intent classification is ambiguous, required arguments are missing, or no approved tool matches the request. | Ambiguous-intent and unsupported-operation regression tests. | To verify |
+| FR-010 | The application shall return a controlled response when the model-driven request interpretation is ambiguous, required arguments are missing, or no approved tool matches the request. | Ambiguous-intent and unsupported-operation regression tests. | To verify |
 | FR-011 | The application shall apply configured execution timeouts and rate limits to protected tool calls. | Timeout, rate-limit, and repeated-request tests. | To verify |
 | FR-012 | The application shall return a clear failure response when a tool or upstream provider cannot complete a request. | Simulated timeout, authentication failure, provider error, and unavailable-service tests. | To verify |
 

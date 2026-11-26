@@ -73,6 +73,22 @@ Before deploying a release, establish the actual runtime topology and record the
 
     Do not assume that every service has an HTTP health endpoint or that every application component runs as a separate container. Document only the topology supported by the current source and deployment configuration.
 
+### :material-server-network: Source-backed deployment topology
+
+| Component | Development configuration | Production configuration |
+|---|---|---|
+| REST API | Host port `8000` | Internal port `8000`, reached through Nginx `/api/` |
+| Chat | Container port `8001` | Internal HTTP service; not published directly |
+| Integrations | Host port `8006` | Internal HTTP service; not published directly |
+| Session, RAG, User | Compose maps `8002`, `8004`, and `8005`; current entry points are RabbitMQ workers, not HTTP listeners | Internal RabbitMQ workers; Compose health checks inspect process presence |
+| Frontend | Run separately on port `3000` in the documented local workflow | Internal port `3000`, reached through Nginx `/` |
+| Documentation | Development docs service maps `3001` | Internal port `3001`, reached through Nginx `/docs/` |
+| Data services | PostgreSQL container `5432` (host mapping `5433`), Redis `6379`, RabbitMQ `5672` (management `15672`) | Internal Compose network; only Nginx publishes `80` and `443` |
+
+Production Nginx configuration includes HTTP-to-HTTPS redirect, TLS 1.2/1.3, the Let's Encrypt certificate paths, and proxy locations for the frontend, API, and docs. The Certbot container runs a renewal loop. Certificate issuance, renewal success, and Nginx reload after renewal still require deployment verification.
+
+The GitLab pipeline is restricted to `main`. It builds/pushes the eight application images to ECR and deploys the production Compose file over SSH to an EC2 host. Its `test` stage only runs Ruff commands with `|| true`; it does not execute pytest. The pipeline therefore does not provide a passing automated-test gate.
+
 ## 3. Release lifecycle
 
 The following workflow defines the recommended release process. Individual steps may be automated by CI/CD, but automation must be verified rather than assumed.

@@ -246,7 +246,7 @@ WhiteLotusAI combines AI-generated decisions with authenticated enterprise data 
 | Prompt injection attempts to retrieve unauthorized data | Restrict the affected path and preserve relevant inputs and outputs securely | Test untrusted document and message handling, authorization, and data isolation |
 | OAuth token exposed in logs or source control | Revoke or rotate the token and restrict access to the exposure | Remove the exposure through the approved process and verify log redaction |
 | Provider data returned to the wrong user | Restrict retrieval and assess the full scope of disclosure | Verify user identity propagation, ownership checks, and tenant isolation |
-| Model or planner routes a request to an unintended tool | Disable the unsafe dispatch path when necessary | Test intent classification, tool selection, and server-side permission enforcement |
+| Model or planner routes a request to an unintended tool | Disable the unsafe dispatch path when necessary | Test model-driven request interpretation, tool selection, and server-side permission enforcement |
 | RAG returns unauthorized or stale content | Restrict the affected retrieval path if exposure is possible | Validate document ownership filters, deletion behavior, and indexing consistency |
 
 ### :material-robot-dead-outline: AI-specific investigation checklist

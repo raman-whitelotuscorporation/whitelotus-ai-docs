@@ -54,14 +54,12 @@ flowchart TB
 
     API --> Chat
     API --> Integrations
-    API -. "Configured proxy path;\n verify" .-> Session
-    API -. "Configured proxy path;\n verify" .-> RAG
-    API -. "Configured proxy path;\n verify" .-> User
-
-    Chat --> RabbitMQ
-    Session --> RabbitMQ
-    RAG --> RabbitMQ
-    User --> RabbitMQ
+    API <--> RabbitMQ
+    Chat <--> RabbitMQ
+    Integrations <--> RabbitMQ
+    RabbitMQ --> Session
+    RabbitMQ --> RAG
+    RabbitMQ --> User
 
     API --> Redis
     Integrations --> Redis
@@ -215,7 +213,7 @@ The exact dependency conditions must be checked against the current Compose file
 
 ### :material-heart-broken-outline: Health checks are not readiness guarantees
 
-The inspected application health checks use a Python-process check based on `/proc/*/cmdline`. This establishes process presence, not application readiness.
+The production Compose health checks for application services use a Python-process check based on `/proc/*/cmdline`. This establishes process presence, not HTTP readiness, dependency connectivity, or RabbitMQ consumer readiness. Some Dockerfiles also define HTTP health checks; Compose overrides those for deployed services. The Session and RAG Dockerfile HTTP probes are inconsistent with their current worker-only entry points, though the Compose process-check override is used by the provided Compose deployment.
 
 A running process can still be unable to connect to RabbitMQ, initialize its model, access the database, or process requests.
 
@@ -303,27 +301,26 @@ A successful Compose configuration render does not establish that credentials ar
 
 ## 6. Nginx and HTTPS
 
-The inspected Nginx configuration listens on port 80 and declares a server name corresponding to an IP address. The production Compose configuration publishes ports `80` and `443` and defines Certbot with persistent certificate-related volumes.
+The production Nginx configuration contains an HTTP server on port `80` and a TLS server on port `443`. The HTTP server serves the ACME challenge location and redirects other requests to HTTPS. The TLS server references the mounted Let's Encrypt certificate and key paths, enables TLS 1.2 and TLS 1.3, and proxies `/api/` to the REST API, `/docs/` to the documentation service, and `/` to the frontend. It also sets `client_max_body_size 25m`.
 
-However, the reviewed Nginx configuration did not establish a complete HTTPS setup: no corresponding `listen 443 ssl` server block or certificate directives were found.
+The production Compose file publishes ports `80` and `443`, mounts persistent Certbot volumes into Nginx, and starts a Certbot container that runs `certbot renew --quiet` on a 12-hour loop.
 
-!!! warning "HTTPS remains unverified"
-
-    Publishing port 443 and including Certbot do not, by themselves, enable HTTPS. Treat HTTPS as unverified until the TLS configuration and external certificate validation succeed.
+!!! warning "Configured TLS is not proof of a valid certificate"
+    TLS directives and a renewal loop are present in source configuration. They do not prove that DNS resolves to the host, that the referenced certificate has been issued, that renewal succeeds, or that Nginx reloads updated certificates after renewal. Validate these behaviors on the target deployment.
 
 Before declaring HTTPS operational, verify:
 
 1. The intended domain name and DNS records.
-2. The certificate issuance procedure.
-3. The ACME challenge route and validation method.
-4. The Nginx TLS server block and certificate paths.
-5. The HTTP-to-HTTPS redirect policy.
-6. Certificate renewal and Nginx reload behavior.
-7. Successful external HTTPS requests and certificate validation.
+2. The certificate exists at the paths referenced by `nginx/nginx.conf`.
+3. The ACME challenge route is reachable during issuance and renewal.
+4. The HTTP-to-HTTPS redirect works from outside the deployment.
+5. External HTTPS requests negotiate TLS 1.2 or TLS 1.3 successfully.
+6. Certbot renewal completes successfully and Nginx reloads or restarts when renewed files need to be loaded.
+7. The 25 MB Nginx request-body limit is consistent with the application upload limit.
 
 ## 7. Frontend container and API configuration
 
-The inspected frontend Dockerfile uses Node.js 20 Alpine, builds the Next.js application using standalone output, exposes port `3000`, and starts the application with:
+The frontend pins Node.js `24` in `.nvmrc`; its Dockerfile uses `node:24-alpine` for dependency installation, build, and runtime stages. The inspected `package.json` pins Next.js `16.4.6` and uses React 19. The image builds with standalone output, exposes port `3000`, and starts the application with:
 
 ```dockerfile
 CMD ["node", "server.js"]
@@ -359,7 +356,7 @@ For production, verify that:
 | Credentials | Development defaults may be present | Environment-variable-based configuration |
 | Frontend | Port `3000` configured | Nginx forwards to `frontend:3000` |
 | API | Port `8000` configured | Nginx forwards `/api/` to `rest_api:8000` |
-| TLS | Not established by the reviewed configuration | Certbot present; complete HTTPS configuration unverified |
+| TLS | Not used by the local Compose topology | Nginx has an HTTP redirect and a TLS 1.2/1.3 server block; Certbot renewal is configured, but certificate validity and Nginx reload after renewal require runtime verification |
 | Readiness | Some checks verify process presence | Verify readiness checks for deployed services |
 | Persistence | Depends on configured volumes | Confirm backups, retention, and recovery |
 
@@ -426,7 +423,7 @@ SSE-related directives alone do not prove that streaming works end to end.
 
 ### :material-lock-remove-outline: HTTPS fails
 
-Check DNS, certificate issuance, ACME challenge routing, certificate paths, Nginx TLS configuration, and renewal logs. Publishing port 443 alone does not enable HTTPS.
+Check DNS, certificate issuance, ACME challenge routing, certificate paths, Nginx TLS configuration, and renewal logs. Although the source config includes the TLS listener and certificate paths, verify issued certificates and renewal/reload behavior on the deployment.
 
 ## 11. Deployment verification record
 

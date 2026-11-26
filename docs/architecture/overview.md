@@ -58,9 +58,9 @@ The architecture is therefore hybrid. The presence of an HTTP proxy route does n
 | Presentation                       | Next.js frontend                | User interaction and API request construction                                                                 |
 | API access                         | FastAPI REST API gateway        | API routing, configured CORS and rate limiting, and proxy fallback                                            |
 | Application services               | Chat and Integrations           | Chat-related endpoints, integration interfaces, OAuth-related routes, webhooks, and MCP-related functionality |
-| Asynchronous processing            | User, Session, and RAG workers  | Consume messages and dispatch requests to registered handlers                                                 |
-| Messaging infrastructure           | RabbitMQ                        | Message transport and request/reply communication                                                             |
-| Data and supporting infrastructure | PostgreSQL with pgvector, Redis | Database infrastructure and Redis-backed API rate limiting                                                    |
+| Asynchronous processing            | User, Session, and RAG workers  | Consume RabbitMQ messages and dispatch registered handlers                                                     |
+| Messaging infrastructure           | RabbitMQ                        | Service exchanges, worker queues, and request/reply communication                                                |
+| Data and supporting infrastructure | PostgreSQL/pgvector, Redis      | Relational records, document vectors, rate limiting, Chat memory, retrieval/provider caches, and temporary OAuth state |
 
 !!! warning "Configuration is not proof of runtime behavior"
 
@@ -92,7 +92,7 @@ flowchart TB
     end
 
     subgraph Infrastructure["Supporting Infrastructure"]
-        Redis[("Redis<br/>Rate-Limiting \n Support")]
+        Redis[("Redis<br/>Rate Limits,<br/>Caches and Temporary State")]
         Database[("PostgreSQL \n + \n pgvector")]
     end
 
@@ -111,7 +111,10 @@ flowchart TB
     Broker <-->|"Retrieval \n and \n document operations"| RAGWorker
 
     Gateway -->|"Rate limiting"| Redis
-    RAGWorker -.->|"Vector-store dependency;<br/>exact persistence path \n to verify"| Database
+    Chat -->|"Expiring working memory"| Redis
+    UserWorker -->|"Relational models"| Database
+    SessionWorker -->|"Relational models"| Database
+    RAGWorker -->|"pgvector chunks"| Database
 
     %% Pastel fills and category-specific colored outlines.
     classDef frontend fill:#E8F0FE,stroke:#2563EB,stroke-width:1.5px,color:#23345B
@@ -141,9 +144,11 @@ flowchart TB
 - The frontend sends API requests to the REST API gateway.
 - The gateway contains explicit API routers and a proxy fallback.
 - RabbitMQ provides message transport and request/reply functionality.
-- The User, Session, and RAG workers are observed as message consumers.
-- The gateway's Redis-backed rate limiter is an observed implementation detail.
-- The precise database access patterns and end-to-end connectivity require further verification.
+- The User, Session, and RAG entry points consume RabbitMQ messages; their Compose port mappings do not create HTTP listeners.
+- The gateway initializes a Redis-backed rate limiter; Chat also stores expiring working-memory state in Redis.
+- User and Session use relational persistence through the shared SQLAlchemy model layer; RAG uses PostgreSQL/pgvector for document chunks.
+- Redis supports gateway rate limiting, Chat working memory, RAG retrieval caching, Integrations response caching, and temporary OAuth state; durable user memories and conversation summaries are relational records.
+- Database availability, migrations, backup/restore, and end-to-end behavior still require environment-specific verification.
 
 !!! note "Logical architecture versus deployment topology"
 
@@ -151,24 +156,18 @@ flowchart TB
 
 ## 4. Major Components and Responsibilities
 
-The following table summarizes the technologies and responsibilities observed in the inspected repository.
-
-| Component            | Observed technology                                        | Observed responsibility                                                                                | Verification notes                                                                |
-| -------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| Frontend             | Next.js, Node.js 20 Alpine container                       | User-facing application; constructs API requests using `NEXT_PUBLIC_API_URL`                           | Inspect deployment configuration and browser-to-gateway connectivity.             |
-| REST API gateway     | FastAPI                                                    | Exposes API routers, applies configured CORS and rate-limiting behavior, and provides a proxy fallback | Validate route behavior, authentication, and upstream reachability.               |
-| Chat service         | FastAPI, RabbitMQ                                          | Provides chat-related HTTP endpoints and consumes RabbitMQ messages                                    | Verify endpoint contracts and message-handling behavior.                          |
-| Integrations service | FastAPI, RabbitMQ-related integrations                     | Exposes integration, webhook, MCP, and OAuth-related routers                                           | Verify route mounting, authorization, and integration-specific behavior.          |
-| User worker          | Python, RabbitMQ                                           | Consumes user-related messages and dispatches registered handlers                                      | The inspected entry point starts a message listener rather than a FastAPI server. |
-| Session worker       | Python, RabbitMQ                                           | Consumes session-related messages and dispatches registered handlers                                   | Confirm the intended HTTP and messaging interfaces.                               |
-| RAG worker           | Python, RabbitMQ, embedding model, vector-store components | Consumes retrieval and document-related messages; initializes embedding and vector-store components    | Verify database persistence and the complete retrieval pipeline.                  |
-| PostgreSQL           | `pgvector/pgvector:pg16`                                   | Provides configured PostgreSQL infrastructure with pgvector support                                    | Confirm actual schema, migrations, connections, and runtime usage.                |
-| Redis                | Redis 7                                                    | Provides supporting infrastructure; the REST API initializes a Redis-backed rate limiter               | Verify other uses separately.                                                     |
-| RabbitMQ             | RabbitMQ 3.13 management image                             | Provides message transport and request/reply communication                                             | Validate routing, timeouts, acknowledgements, and recovery behavior.              |
-
-!!! tip "How to read this table"
-
-    **Observed responsibility** describes behavior visible in the inspected implementation. **Verification notes** identify what must be established before making stronger claims about operational readiness.
+| Component | Observed technology | Observed responsibility | Verification notes |
+|---|---|---|---|
+| Frontend | Next.js, Node.js container | User-facing UI; constructs requests using `NEXT_PUBLIC_API_URL` | Verify build-time public URL and browser-to-gateway connectivity. |
+| REST API gateway | FastAPI, Redis rate limiter | Authentication, profile, organization, session, memory, admin, and RAG route groups; proxy fallback | Route declarations are source-confirmed; test auth, ownership, and upstream calls. |
+| Chat service | FastAPI, LangGraph, RabbitMQ, Redis | Chat streaming, dynamic agent graph, tool dispatch, and Chat worker queue | Verify graph, model/provider, tool, and SSE paths in the target environment. |
+| Integrations service | FastAPI, provider clients, OAuth, webhooks, MCP | HTTP integration operations and protocol endpoints; selected message-based operations | Direct HTTP integration routes include state-changing operations. |
+| User worker | Python, RabbitMQ, SQLAlchemy | User, organization, token, and related handler processing | Entry point consumes RabbitMQ; it does not start an HTTP server. |
+| Session worker | Python, RabbitMQ, SQLAlchemy | Session history, summaries, and durable memory-related handler processing | Entry point consumes RabbitMQ; it does not start an HTTP server. |
+| RAG worker | Python, RabbitMQ, FastEmbed, pgvector | Document ingestion, chunk embedding, retrieval, document management | Vector table and index initialization are defined in source. |
+| PostgreSQL/pgvector | PostgreSQL 16 image and pgvector | Relational records and RAG vectors | Validate deployed migrations, extensions, and restore procedures. |
+| Redis | Redis 7 | API rate limiting, Chat memory, RAG/Integrations caches, and temporary OAuth state | Verify configured TTLs, cache failure behavior, and production durability. |
+| RabbitMQ | RabbitMQ management image | Service request/reply and asynchronous work queues | Verify acknowledgements, timeouts, idempotency, and recovery. |
 
 ## 5. Communication Model
 
@@ -257,7 +256,7 @@ Worker entry points import handler modules before starting their listeners so th
 
 The messaging implementation also uses robust RabbitMQ connections and includes connection retry behavior.
 
-The exact guarantees for timeouts, retry limits, message acknowledgements, duplicate delivery, idempotency, and failure recovery must be established from the complete implementation and its tests.
+The shared model and worker implementations establish request/reply correlation and message dispatch. Do not infer exactly-once delivery, durable reply queues, or end-to-end recovery without targeted tests.
 
 ### 5.3 Hybrid communication
 
@@ -283,68 +282,25 @@ Each documented interface should specify the following:
 
 ## 6. Known Architecture Verification Items
 
-The following items remain open until the relevant code paths, configuration, and runtime behavior have been verified.
+The following source-level boundaries are established; runtime operation and deployment correctness remain separate checks.
 
 ### 6.1 User HTTP interface
 
-The inspected User service entry point starts a RabbitMQ listener rather than a FastAPI server. An OAuth token handler module defines an `APIRouter`, but the inspected entry point does not demonstrate that the router is mounted in an HTTP application.
+The User entry point imports User handlers and starts a RabbitMQ listener. It does not create a FastAPI application or mount the OAuth token router. Any configured User HTTP URL must therefore not be described as an endpoint served by this process. The Integrations Gmail client contains a User-service HTTP token-persistence path; verify its actual target because the current User entry point is a worker.
 
-The Integrations Gmail client sends an HTTP request to an internal OAuth token endpoint associated with the User service.
+### 6.2 Explicit gateway routes and worker transport
 
-**Required verification**
+The REST API mounts explicit Session, RAG, Organization, and User Memory routers before it mounts the catch-all proxy router. The Session and RAG route handlers, Organization handlers, and Memory handlers dispatch messages through the shared RabbitMQ request/reply client to the corresponding workers. These explicit gateway routes do not require the Session, RAG, or User worker containers to expose HTTP servers.
 
-- Identify whether another application mounts and serves the OAuth token routes.
-- Trace the Gmail client's token request to its actual receiving process.
-- Confirm the internal URL, port, authentication, and response contract.
-- If no HTTP server exposes the endpoint, record the interface mismatch as an implementation defect and determine the intended communication pattern.
-
-### 6.2 Session and RAG HTTP proxy paths
-
-The inspected Session and RAG entry points operate as message consumers. The gateway proxy nevertheless contains HTTP upstream mappings associated with these services.
-
-**Required verification**
-
-- Trace the gateway routes that use these upstream mappings.
-- Inspect container startup commands and exposed ports.
-- Search for additional applications or processes that serve the expected HTTP endpoints.
-- Test each relevant route against the running deployment.
-- Reconcile unused or incompatible proxy mappings only after establishing the intended architecture.
+The proxy module also retains configured HTTP upstream mappings for `/chat`, `/session`, `/rag`, `/user`, and `/integrations`. Those mappings are fallback behavior for unmatched paths; they must not be confused with the explicitly mounted route handlers or treated as proof that the Session, RAG, and User worker entry points serve HTTP. The configured worker URLs and fallback paths remain an interface-alignment item for runtime testing. The Gmail client has a separate User HTTP token-persistence path that is not served by the current User worker entry point (see AUD-008).
 
 ### 6.3 Database implementation
 
-Docker Compose configures PostgreSQL with pgvector support, and the RAG worker initializes vector-store components.
-
-These observations do not, by themselves, establish the complete persistence architecture.
-
-**Required verification**
-
-- Inspect ORM models and database connection code.
-- Review database migrations and initialization logic.
-- Identify the actual vector-store implementation and its persistence mechanism.
-- Confirm document and chunk schemas, relationships, and indexes.
-- Verify embedding dimensions and their compatibility with the configured vector representation.
-- Test document ingestion, retrieval, persistence, and failure handling.
-
-Until this work is complete, database schema and persistence guarantees should be documented only to the level supported by implementation evidence.
+PostgreSQL persistence is implemented through SQLAlchemy models and separate User/Session Alembic histories. RAG initializes a pgvector table (default `document_chunks`), FastEmbed embeddings (default `BAAI/bge-small-en-v1.5`, dimension `384`), extensions, and indexes. The shared model layer includes tenant-scoped organizations, sessions, messages, pending actions, summaries, user memories, OAuth tokens, plugin permissions/connections, tool audit records, webhook events, and document metadata.
 
 ### 6.4 Security and deployment
 
-Security and deployment require dedicated review beyond this architecture overview.
-
-Areas requiring verification include:
-
-- Historical credential exposure and secret-management practices.
-- CORS allowlists and browser-origin restrictions.
-- HTTPS termination and secure production transport.
-- Authentication and authorization at service boundaries.
-- Protection of internal endpoints and service-to-service credentials.
-- RabbitMQ access control and network exposure.
-- Database access restrictions and migration practices.
-- Error handling that avoids leaking tokens, secrets, or sensitive internal details.
-
-!!! danger "Security review is not implied by documentation"
-
-    Recording a security concern does not resolve it. Track findings in the appropriate security audit or issue tracker and verify remediation independently.
+The production Nginx file contains HTTP and HTTPS server blocks, TLS configuration, and proxy locations for `/`, `/api/`, and `/docs/`. Runtime certificate issuance/renewal and public exposure must still be checked. Compose health checks that inspect a Python process are not application readiness checks. Review the Chat/Integrations CORS configuration and direct integration HTTP mutations separately from the chat-tool confirmation workflow.
 
 ## 7. Architecture Verification Checklist
 
@@ -354,7 +310,7 @@ Use this checklist when validating the architecture against source code and a ru
 - [ ] Verify gateway startup, route registration, authentication, and CORS behavior.
 - [ ] Confirm that Chat and Integrations HTTP endpoints are reachable through their intended paths.
 - [ ] Resolve the User OAuth token endpoint discrepancy.
-- [ ] Resolve the Session and RAG proxy-interface discrepancies.
+- [ ] Verify the explicit gateway-to-worker RabbitMQ routes and determine whether configured HTTP fallback mappings for worker prefixes are reachable or should be removed.
 - [ ] Test RabbitMQ routing, request/reply correlation, timeout handling, and message acknowledgements.
 - [ ] Confirm handler registration and worker startup behavior.
 - [ ] Verify PostgreSQL connectivity, schema migrations, and pgvector persistence.

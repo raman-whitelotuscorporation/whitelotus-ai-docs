@@ -17,7 +17,7 @@ The actual instance types, network topology, managed services, public endpoints,
 
 ## 2. Deployment architecture
 
-The following diagram illustrates a recommended deployment pattern. It is a logical reference, not a representation of verified production infrastructure.
+The following diagram illustrates a recommended deployment pattern. The repository CI does identify an ECR image-push and SSH-based production Compose deployment path, but it does not define the EC2 instance sizing, VPC, subnet, security-group, database hosting, or backup topology. Do not treat the rest of this diagram as verified infrastructure.
 
 ```mermaid
 flowchart TD
@@ -112,6 +112,10 @@ Use AWS Identity and Access Management (IAM) to assign the minimum permissions r
 
 ## 5. Release and deployment workflow
 
+The repository contains a GitLab CI deployment path: pipeline jobs are restricted to `main`; build jobs create and push `linux/amd64` images for REST API, User, Session, Chat, RAG, Integrations, docs, and frontend to ECR; the deploy job connects over SSH to the configured EC2 host, pulls `docker-compose.prod.yaml` images, runs `docker compose up -d --remove-orphans`, and prunes Docker images. The pipeline uses the `latest` service tags during deployment, so deployment by immutable digest is not established by this configuration.
+
+The CI `test` stage does not run pytest: its Ruff commands use `|| true`. Run and record test suites separately before production approval.
+
 A production deployment should be repeatable, auditable, and reversible wherever the data model permits.
 
 ```mermaid
@@ -140,6 +144,9 @@ flowchart TD
     class X,L,M failure
     linkStyle default stroke:#64748B,stroke-width:1.3px
 ```
+
+!!! warning "Current CI test stage is non-blocking lint only"
+    `.gitlab-ci.yml` runs Ruff commands with `|| true` and does not run pytest. The build jobs publish service-tagged and `latest` images; the deploy job uses `latest` tags with the production Compose file. The generic workflow below includes desired quality gates that are not currently implemented in that pipeline.
 
 ### :material-clipboard-check-outline: Pre-deployment checklist
 

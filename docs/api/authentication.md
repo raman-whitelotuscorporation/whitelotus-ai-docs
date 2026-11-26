@@ -361,11 +361,13 @@ The following routers declare `JWTBearer` as a router-level dependency in the in
 | Profile | `rest_api/package/app/api/profile.py` | `JWTBearer` |
 | Session | `rest_api/package/app/api/session.py` | `JWTBearer` |
 | Administration | `rest_api/package/app/api/admin.py` | `JWTBearer` |
+| Organizations | `rest_api/package/app/api/organizations.py` | `JWTBearer`; route-level organization-admin checks for invitation and membership administration |
+| User memory | `rest_api/package/app/api/memory.py` | `JWTBearer` |
 | RAG | `rest_api/package/app/api/rag.py` | `JWTBearer` |
 
 The logout endpoint declares the dependency directly on the route. Registration, login, and refresh serve separate authentication purposes.
 
-This inventory documents declared dependencies, not proof of effective authorization. Check the actual route registrations, permission mappings, and downstream access controls.
+This inventory documents declared dependencies, not proof of effective authorization. Organization routes derive `tenant_id`, `sub`, and `role` from validated request credentials and perform explicit administrator checks on selected actions. Memory routes delegate user/tenant identity to the Session worker. Check downstream tenant ownership and negative authorization cases for every route.
 
 ## 8. Identity, ownership, and tenant isolation
 

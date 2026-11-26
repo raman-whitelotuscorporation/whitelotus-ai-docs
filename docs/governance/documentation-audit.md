@@ -19,19 +19,19 @@ It helps the engineering team maintain documentation that is accurate, traceable
 | Attribute | Details |
 |---|---|
 | **Audit scope** | Architecture, application services, infrastructure, security, configuration, and documentation quality |
-| **Audit type** | Initial source-inspected baseline |
+| **Audit type** | Expanded source-inspected documentation refresh |
 | **Documentation generator** | Zensical |
-| **Overall status** | Initial baseline; verification remains outstanding |
-| **Latest reported build** | Strict documentation build completed successfully |
+| **Overall status** | Expanded source review completed; runtime and test verification remain outstanding |
+| **Latest reported build** | Not run in this review; Zensical could not be installed because package-index access was unavailable |
 | **Production verification** | Pending |
 | **Audit owner** | To be assigned |
 | **Next review** | Before the next beta release or significant deployment change |
 
 !!! warning "Audit status and limitations"
 
-    This is an initial source-inspected baseline, not a certification of production readiness, security compliance, or end-to-end operation.
+    This is an expanded source-inspected documentation review, not a certification of production readiness, security compliance, or end-to-end operation.
 
-    A successful documentation build confirms that the documentation can be generated under the configuration used for that build. It does not prove that application services, integrations, security controls, or deployment procedures work correctly.
+    A successful documentation build confirms that the documentation can be generated under the configuration used for that build. It does not prove that application services, integrations, security controls, or deployment procedures work correctly. The strict build was not run during this review because the environment could not retrieve the Zensical dependency from the package index.
 
 ## 1. Purpose and scope
 
@@ -74,7 +74,7 @@ The following pages form the initial documentation baseline.
 | Configuration Reference | `docs/engineering/configuration.md` | Drafted; source-inspected baseline |
 | Documentation Audit | `docs/governance/documentation-audit.md` | Active audit register |
 
-The documentation build has been reported to complete successfully using the strict Zensical build command. This result applies to the documentation state at the time of the reported build.
+No successful strict Zensical build result is available for the current documentation revision. Earlier build reports, if any, apply only to the documentation state at the time of those runs and must not be treated as current validation.
 
 Each page's technical status must be upgraded only after its claims have been reviewed against the relevant implementation and, where necessary, verified through tests or runtime evidence.
 
@@ -109,8 +109,8 @@ The following findings are based on repository observations recorded during the 
 | ID | Finding | Evidence area | Required follow-up | Status |
 |---|---|---|---|---|
 | AUD-001 | Some application health checks test for a Python process rather than actual service readiness. | Local Compose health checks | Replace or supplement process checks with meaningful readiness checks. | Remediation required |
-| AUD-002 | The production-oriented Nginx configuration reviewed did not establish a complete HTTPS server configuration. | `docker-compose.prod.yaml`, `nginx/nginx.conf` | Verify certificate issuance, TLS configuration, redirects, and renewal. | Verification required |
-| AUD-003 | Session, RAG, and User entry points were observed to start RabbitMQ workers despite Compose port mappings and configured HTTP service URLs. | Service entry points, Compose files, HTTP callers | Verify which HTTP endpoints are actually served and correct stale assumptions. | Verification required |
+| AUD-002 | Nginx source configuration defines HTTP and HTTPS server blocks, TLS 1.2/1.3, redirect handling, and proxy locations; certificate provisioning and renewal are not demonstrated by configuration alone. | `docker-compose.prod.yaml`, `nginx/nginx.conf` | Verify deployed certificate files, Certbot execution, renewal scheduling, and external TLS behavior. | Verification required |
+| AUD-003 | Session, RAG, and User entry points start RabbitMQ consumers; Compose still declares port mappings and settings contain HTTP URL defaults for these workers. | Service entry points, Compose files, `settings.py`, proxy/client callers | Remove unused mappings or implement and verify an HTTP listener; resolve callers that target worker URLs over HTTP. | Remediation required |
 | AUD-004 | The frontend has a localhost API fallback. | `frontend/src/lib/api.ts` | Verify the API URL used by each environment and the frontend build process. | Verification required |
 | AUD-005 | The RAG service is configured to run as root in the inspected Compose files. | `docker-compose.yaml`, `docker-compose.prod.yaml` | Assess filesystem permissions and adopt a non-root execution model where feasible. | Remediation required |
 | AUD-006 | Local Compose includes development credentials. | `docker-compose.yaml` | Ensure production credentials are separate and local defaults cannot be deployed unintentionally. | Verification required |
@@ -120,8 +120,8 @@ The following findings are based on repository observations recorded during the 
 
 | ID | Finding | Evidence area | Required follow-up | Status |
 |---|---|---|---|---|
-| AUD-008 | Gmail token persistence calls a User-service HTTP endpoint. | `integrations/package/app/managers/gmail_client.py` | Verify that the target URL resolves to a running HTTP server with the expected route. | Verification required |
-| AUD-009 | An OAuth-related router exists in the User codebase, but the inspected User entry point starts a RabbitMQ listener. | User application entry point and OAuth token handler | Trace route mounting and deployment arrangements before documenting the endpoint as operational. | Verification required |
+| AUD-008 | Gmail token persistence uses a User-service HTTP endpoint, but the current User entry point starts a RabbitMQ worker and does not mount an HTTP application. | `integrations/package/app/managers/gmail_client.py`, User entry point | Implement a reachable persistence interface or change the caller to the supported worker contract; verify token save and refresh flows. | Remediation required |
+| AUD-009 | An OAuth-related HTTP router exists in the User codebase but is not mounted by the current RabbitMQ-only User entry point. | User application entry point and OAuth token handler | Confirm whether the router is obsolete or should be served by a separate application; align callers and route ownership. | Remediation required |
 | AUD-010 | The Chat service uses permissive wildcard CORS settings together with credentials. | `chat/package/app/main.py` | Review browser-origin requirements and define an explicit, tested origin policy. | Remediation required |
 | AUD-011 | Integrations uses wildcard CORS origins. | `integrations/package/app/main.py` | Confirm the intended browser-access model and restrict origins where appropriate. | Verification required |
 | AUD-012 | The REST API uses a catch-all proxy router after explicitly included routers. | REST API application and proxy modules | Test route precedence, authentication boundaries, and forwarding behavior. | Verification required |
@@ -135,6 +135,30 @@ The following findings are based on repository observations recorded during the 
 | AUD-015 | An OAuth client JSON file was historically tracked in Git. | Repository history and current Git status | Rotate or replace affected credentials as appropriate and review reachable history. | Remediation required |
 | AUD-016 | Deleting a credential file or adding it to `.gitignore` does not remove historical copies. | Git history and ignore rules | Verify current tracking, rotate exposed credentials, and evaluate history cleanup. | Verification required |
 | AUD-017 | The current configuration inventory is not yet exhaustive. | Application settings and Compose files | Complete a variable-by-variable inventory with ownership and validation rules. | In progress |
+
+### 5.4 Integration OAuth scope inventory
+
+| ID | Finding | Evidence area | Required follow-up | Status |
+|---|---|---|---|---|
+| AUD-018 | The current provider OAuth requests contain write-capable permissions alongside individual read scopes: Gmail requests compose, modify, and full-mailbox access; Calendar requests `calendar.events`; Drive requests the broad `drive` scope; Jira requests `write:jira-work`; Slack requests `chat:write` and `channels:join`; Teams requests message/chat write permissions. | `integrations/package/app/handlers/integration_handlers.py`, `integrations/package/app/mcp/oauth.py`, `chat/package/app/plugins/teams/plugin.py` | Review the complete requested and actually granted scopes for each flow. A `*.readonly` scope in the same request does not constrain a broader scope. Implement and test the approved operation allowlist separately from OAuth consent. | Remediation required |
+| AUD-019 | Several diagrams and feature descriptions represented intent classification as a separate LangGraph node. The current graph registers `load_context`, `agent_loop`, and `llm`; natural-language decisions and repeated model/tool iterations occur inside `agent_loop`. | `chat/package/app/agent/graph.py`, `nodes.py`, `agent_loop.py`, `respond.py` | Keep diagrams aligned to the three graph nodes and describe model-driven tool selection inside the agent loop; retain separate authorization/approval enforcement before provider dispatch. | Documentation corrected; runtime testing required |
+| AUD-020 | Two independent Redis limiters exist. REST limits authenticated `POST /api/chat/stream` with a sorted-set sliding window; Chat limits each tenant/user/plugin/tool with a counter and 60-second TTL. The `.env.example` disables the REST limiter while the REST settings default enables it. | `rest_api/package/app/api/proxy.py`, REST settings, `chat/package/app/plugins/ratelimit.py`, Chat settings, `.env.example` | Verify effective deployment values, threshold behavior, tenant isolation, Redis-down behavior, and that direct Integrations routes are not incorrectly assumed to be covered by the Chat tool limiter. | Verification required |
+| AUD-021 | The GitLab `test` stage runs Ruff only; each Ruff invocation is non-blocking because it is followed by `|| true`. The pipeline does not run pytest or the service Makefile `test` targets. | `.gitlab-ci.yml`, service Makefiles | Add blocking lint and test jobs or maintain an independently recorded test gate before production releases. | Remediation required |
+| AUD-022 | Dockerfiles contain HTTP health checks for some components, but Session and RAG entry points are RabbitMQ workers without HTTP apps; Compose overrides several image health checks with process-presence checks. Process checks do not prove message-consumer readiness. | Service Dockerfiles, `docker-compose.yaml`, `docker-compose.prod.yaml`, worker entry points | Align image and Compose health checks with the actual process model and measure dependency/consumer readiness where required. | Remediation required |
+| AUD-023 | The Session, User, and RAG Makefiles still declare Uvicorn `package.app.main:app` run targets, but their current module entry points run RabbitMQ worker loops. | `session/Makefile`, `user/Makefile`, `rag/Makefile`, respective `config/run.sh` and `package/app/main.py` | Correct the Makefile targets or document the container startup scripts as the supported worker launch path. | Remediation required |
+| AUD-024 | The previous test inventory undercounted service and repository test modules and included a root `test_gmail.sh` path that is not present in this checkout. The current scan finds 70 `test_*.py` modules and five standalone shell test scripts. | Service `package/tests/`, `tests/`, `plugin/test_mcp.sh` | Reconcile inventory counts when files change and distinguish file discovery from executed/passing tests. | Documentation corrected |
+| AUD-025 | The frontend setup guide cited Node.js 22, while `.nvmrc` and all frontend Docker stages use Node.js 24. The Docker page also described HTTPS directives as absent although Nginx has a TLS server block. | `frontend/.nvmrc`, `frontend/Dockerfile`, `frontend/package.json`, `nginx/nginx.conf`, production Compose | Keep runtime versions and TLS descriptions aligned with source; validate the actual certificate and renewal/reload behavior in deployment. | Documentation corrected; runtime testing required |
+| AUD-026 | The schema page omitted the source-declared upload extension list, legacy binary formats, archive limits, and default 20 MB upload limit. | `rest_api/package/app/document_extractor.py`, REST settings | Recheck the upload-size environment value and Nginx body limit together for each deployment. | Documentation corrected |
+| AUD-027 | The root README claims Next.js 14 / React 18 and Node.js 20+, while the frontend package, `.nvmrc`, and Dockerfile declare Next.js 16.4.6, React 19, and Node.js 24. The README also describes an older frontend/runtime baseline. | `README.md`, `frontend/package.json`, `frontend/.nvmrc`, `frontend/Dockerfile` | Update the root README in a separately authorized source-documentation change; keep version-specific guidance aligned with package and image declarations. | Open; outside this docs-only patch scope |
+| AUD-028 | Repository-level tests import `package.app.agent.dag_runtime`, `plan_ir`, `plan_repair`, `planner`, `planner_provider_policy`, and `time_service`, but the inspected checkout contains no matching module files or package directories. The 70-file inventory therefore does not prove that every test can be imported or collected. | `tests/`, `chat/package/app/agent/` | Reconcile the intended source/test revision and restore, replace, or remove stale imports; record actual pytest collection and execution results separately. | Verification required |
+| AUD-029 | Earlier Gmail, Jira, and Slack documentation referenced provider handler modules that are absent from this checkout; the actual provider route declarations are centralized in `integration_handlers.py`. | `integrations/package/app/handlers/integration_handlers.py`, provider integration pages | Keep all provider source references aligned to the centralized handler module and recheck route registration when handlers are refactored. | Documentation corrected |
+| AUD-030 | RAG message HMAC verification is warn-and-accept by default because `RAG_SIG_REQUIRED=false`; a blank or placeholder `INTERNAL_SECRET` causes the verifier to accept messages without checking the signature even when enforcement is enabled. | `rag/package/app/main.py`, `rag/package/app/settings.py`, `sharedlib/sharedlib/security.py` | Supply a non-placeholder shared secret, enable `RAG_SIG_REQUIRED`, and verify that missing and invalid signatures are rejected before treating RAG message authentication as enforced. | Remediation required |
+| AUD-031 | Four repository shell workflows contain hard-coded login credentials. Their validity has not been established; the scripts can authenticate against configured application services and should not be run as checked in. | `tests/test_plugin_connections.sh`, `tests/test_e2e_plugin_connect.sh`, `tests/test_gcal.sh`, `tests/connect_google_cal.sh` | Remove embedded credential literals, load dedicated test credentials securely from the environment, isolate all target services, and rotate any credential that may remain valid. | Remediation required |
+
+
+!!! danger "OAuth scope names do not establish a read-only connection"
+
+    The provider handlers request combined scope sets. The documentation now records those complete declarations, including separate Gmail MCP OAuth scopes and Slack bot/user-token scopes. This is source inspection of requested permissions; actual grants on existing connections and tenant consent still require runtime inspection.
 
 !!! danger "Credential exposure requires independent assessment"
 
@@ -365,21 +389,30 @@ Set a formal recurring review interval once the project establishes its release 
 
 ## 11. Audit completion record
 
+### Documentation content refresh — 2026-11-26
+
+The documentation was reconciled with the inspected repository snapshot. The refresh corrected the service topology and port interpretation, REST API route groups, provider catalogue status, direct integration mutation exposure, Chat permission/confirmation categories, PostgreSQL/pgvector configuration, Redis working-memory versus durable-memory ownership, and Nginx source configuration. The deeper review also identified hard-coded login credentials in four shell workflows, corrected the current documentation-build status, and corrected a stale description that implied provider mutations were only a future-phase concern. This is a source-based documentation update; it is not a runtime verification or security certification. See the changelog entry dated 2026-11-26.
+
+!!! warning "Remaining implementation verification"
+
+    The configured User, Session, and RAG HTTP URL discrepancies, Gmail token-persistence path, direct integration mutation enforcement, hard-coded shell-test credentials, runtime TLS certificate lifecycle, and production health/readiness behavior remain verification or remediation items.
+
+
 Maintain a concise record for each audit cycle. Update it only when new evidence is available.
 
 | Field | Value |
 |---|---|
 | Audit scope | WhiteLotusAI beta documentation and inspected repository configuration |
-| Audit type | Initial source-inspected baseline |
+| Audit type | Expanded source-inspected documentation refresh |
 | Documentation generator | Zensical |
-| Latest reported build result | Strict build completed without errors |
+| Latest reported build result | Not run during this review; Zensical dependency installation was blocked by unavailable package-index access |
 | Application integration tests | Not established by the documentation build |
 | Production deployment verification | Pending |
 | Security remediation verification | Pending for applicable findings |
 | Audit owner | To be assigned |
 | Next review | Before the next beta release or significant deployment change |
 
-The reported build result is historical evidence of documentation generation, not proof that the current application or production deployment is operational.
+The current review has no successful strict-build result to report. Earlier build records, if any, are historical and do not prove that this revision builds or that the application or production deployment is operational.
 
 ## :material-book-multiple-outline: Related Documentation
 

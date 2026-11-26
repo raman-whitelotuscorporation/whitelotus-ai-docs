@@ -195,43 +195,35 @@ WhiteLotusAI documentation consolidates technical knowledge; it does not replace
 
 ## 6. System Lifecycle
 
-The documentation lifecycle follows the progression of the product, with feedback and review continuing throughout development and operation.
+The current Chat graph is model-driven. The graph has a context-loading node, an agent-loop node that performs model/tool iterations internally, and a final response node. Tool permission and confirmation checks apply before a registered provider operation is dispatched; this is not a global read-only allowlist.
 
-``` mermaid
+```mermaid
 flowchart TD
-    A["User Request\n or\n AI Tool<br/>Call"]
-    B["Authenticate\n Request"]
-    C["Resolve User\n and<br/>Connection"]
-    D["Resolve\n Requested<br/>Operation"]
-    E{"Explicitly \nAllowed Read<br/>Operation?"}
-    F["Execute \nRead-Only Tool"]
-    G["Reject Operation"]
-    H["Format Response"]
-    I(["Return Result"])
+    A["User message"] --> B["Chat service<br/>HTTP / SSE"]
+    B --> C["load_context"]
+    C --> D{"Direct response<br/>requested?"}
+    D -->|Yes| I["llm response node"]
+    D -->|No| E["agent_loop<br/>model selects next step"]
+    E --> F{"Tool call<br/>requested?"}
+    F -->|No| I
+    F -->|Yes| G["Validate registered tool,<br/>tenant/user permission,<br/>and approval state"]
+    G --> H["Dispatch provider tool"]
+    H --> J["Tool result returned<br/>to agent loop"]
+    J --> E
+    I --> K["Stream final response"]
 
-    A --> B
-    B --> C
-    C --> D
-    D --> E
-    E -->|Yes| F
-    E -->|No| G
-    F --> H
-    G --> I
-    H --> I
-
-    %% Reference-inspired colors with theme-independent contrast.
-    classDef process fill:#E8F0FE,stroke:#4F83CC,stroke-width:1.5px,color:#23345B
-    classDef decision fill:#FFF2CC,stroke:#E6A23C,stroke-width:2px,color:#7A3E00
-    classDef success fill:#DDF5E5,stroke:#25804B,stroke-width:1.5px,color:#16452B
-    classDef rejection fill:#FCE8E6,stroke:#C5221F,stroke-width:1.5px,color:#7F1D1D
-
-    class A,B,C,D,H process
-    class E decision
-    class F,I success
-    class G rejection
-
+    classDef entry fill:#E8F0FE,stroke:#4F83CC,color:#23345B
+    classDef process fill:#E0F7FA,stroke:#0891B2,color:#164E63
+    classDef policy fill:#FFF2CC,stroke:#D97706,color:#7C3E00
+    classDef output fill:#DDF5E5,stroke:#25804B,color:#16452B
+    class A,B entry
+    class C,E,H,J process
+    class D,F,G policy
+    class I,K output
     linkStyle default stroke:#9CA3AF,stroke-width:1.3px
 ```
+
+The diagram shows the graph shape declared in `chat/package/app/agent/graph.py`; tool selection and repeated tool execution occur inside `agent_loop`, rather than in a separate LangGraph intent-classification node.
 
 | Lifecycle Stage | Documentation Responsibility                                                                             |
 | --------------- | -------------------------------------------------------------------------------------------------------- |
@@ -256,7 +248,7 @@ The integration documentation describes the supported scope, connection requirem
 | Google Calendar | [:material-calendar: Google Calendar Integration](integrations/google-calendar.md) |
 | Microsoft Teams | [:material-microsoft-teams: Microsoft Teams Integration](integrations/microsoft-teams.md) |
 
-For the intended read-only integration scope, consult the [:material-file-certificate: Read-Only Integration Policy](security/read-only-integration-policy.md) and the [:material-grid: Capability Matrix](integrations/capability-matrix.md).
+For the required read-only release policy, consult the [:material-file-certificate: Read-Only Integration Policy](security/read-only-integration-policy.md) and the [:material-grid: Capability Matrix](integrations/capability-matrix.md). These pages distinguish the product requirement from currently registered mutation tools and the enforcement evidence still required.
 
 !!! warning "Verify Actual Permissions"
 

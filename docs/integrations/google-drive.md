@@ -64,24 +64,26 @@ The following tools are categorized as `READ` in the chat plugin.
 | `search_starred_files` | List starred files |
 | `list_folders` | List Drive folders |
 | `list_permissions` | Inspect permissions for a file |
+| `read_spreadsheet_range` | Read a selected range from a spreadsheet |
+| `read_file_content` | Read supported file content |
 
 Categorization is not a substitute for authentication or authorization. Each request must verify the user's connection and enforce access to the requested resource.
 
-### 2.2 Write operations that must be blocked
+### 2.2 State-changing operations outside the read-only release
 
-The following registered operations are incompatible with the initial read-only release.
+The following registered operations are incompatible with the initial read-only release. The category column reflects the current `ToolDefinition` values.
 
-| Tool | Operation | Initial release |
-|---|---|---|
-| `create_folder` | Create a folder | Block |
-| `move_file` | Move a file | Block |
-| `create_file` | Create a Google Docs, Sheets, or Slides file | Block |
-| `delete_file` | Move a file to Trash | Block |
-| `rename_file` | Rename a file | Block |
-| `copy_file` | Copy a file | Block |
-| `star_file` | Star or unstar a file | Block |
-| `share_file` | Grant access to another user | Block |
-| `remove_permission` | Remove a user's access | Block |
+| Tool | Operation | Category | Initial release |
+| `create_folder` | Create a folder | `WRITE` | Block |
+| `move_file` | Move a file | `WRITE` | Block |
+| `create_file` | Create a Google Docs, Sheets, or Slides file | `WRITE` | Block |
+| `update_file_content` | Update file content | `WRITE` | Block |
+| `delete_file` | Move a file to Trash | `DESTRUCTIVE` | Block |
+| `rename_file` | Rename a file | `WRITE` | Block |
+| `copy_file` | Copy a file | `WRITE` | Block |
+| `star_file` | Star or unstar a file | `WRITE` | Block |
+| `share_file` | Grant access to another user | `DESTRUCTIVE` | Block |
+| `remove_permission` | Remove a user's access | `DESTRUCTIVE` | Block |
 
 These tools are categorized as `WRITE`. Some request confirmation, but confirmation alone does not enforce a read-only policy. In particular, `star_file` does not require confirmation in its tool definition.
 
@@ -172,17 +174,18 @@ Before enabling the integration, verify the actual deployment configuration, Goo
 
 ### 4.2 OAuth scopes
 
-The current OAuth handler requests these scopes:
+The current OAuth handler requests all of the following scopes:
 
 | Scope | Purpose and consideration |
 |---|---|
 | `openid` | OpenID Connect identity |
 | `https://www.googleapis.com/auth/userinfo.email` | User email information |
-| `https://www.googleapis.com/auth/drive.readonly` | Read access to Drive files |
-| `https://www.googleapis.com/auth/drive.file` | File access and operations beyond a strict metadata-only design, depending on the applicable grant |
-| `https://www.googleapis.com/auth/drive.metadata.readonly` | Read-only access to Drive metadata |
+| `https://www.googleapis.com/auth/drive` | Broad access to Drive resources; the handler comment says the integration lists and manages arbitrary existing Drive resources, including permission changes |
+| `https://www.googleapis.com/auth/drive.readonly` | Read access to Drive files when considered on its own |
+| `https://www.googleapis.com/auth/drive.file` | Access limited to files opened or created through this app, or explicitly shared through a Picker, as described in the handler comment |
+| `https://www.googleapis.com/auth/drive.metadata.readonly` | Read-only access to Drive metadata when considered on its own |
 
-The `drive.readonly` and `drive.metadata.readonly` scopes support read access. The additional `drive.file` scope is broader than a strict metadata-only requirement and must be assessed against the intended functionality.
+The combined request includes the broad `drive` scope. The additional `drive.readonly` and `drive.metadata.readonly` entries do not reduce or override that broader grant. The effective requested scope set is not read-only, and the source includes Drive file, folder, and permission mutation handlers.
 
 !!! warning "Least-privilege review required"
 
@@ -396,7 +399,7 @@ The following files are the primary implementation references for this integrati
 
 | Source file | Areas to inspect |
 |---|---|
-| `chat/package/app/plugins/google_drive/plugin.py` | Registered tools, operation categories, intent routing, response formatting |
+| `chat/package/app/plugins/google_drive/plugin.py` | Registered tool schemas, operation categories, argument handling, and response formatting; natural-language operation selection occurs in the model-driven agent loop |
 | `integrations/package/app/handlers/integration_handlers.py` | OAuth flow, user token resolution, file routes, permission routes |
 | `integrations/package/app/managers/google_drive_client.py` | Google Drive API v3 client operations |
 | `chat/package/app/plugins/registry.py` | Tool dispatch, permission checks, confirmation behavior |

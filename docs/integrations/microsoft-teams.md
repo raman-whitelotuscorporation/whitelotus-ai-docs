@@ -11,7 +11,7 @@ tags:
 # :material-microsoft-teams: Microsoft Teams Integration
 
 !!! warning "Release status: not production-ready"
-    The backend contains Teams tools and Microsoft Graph client code, but the frontend catalogue currently sets `live: false`. Treat this integration as **unavailable for general user use** until the connection flow and all release gates in this document have been verified.
+    The backend contains Teams tools and Microsoft Graph client code, and the frontend catalogue currently sets `live: true`. This flag is a product-catalogue setting, not proof of a working tenant connection or provider API behavior. Treat runtime availability as unverified until the connection flow and release gates in this document have been tested.
 
 !!! danger "Initial release must be strictly read-only"
     Message sending must be blocked server-side. OAuth security, delegated permissions, tenant restrictions, token resolution, and the complete user-facing connection flow must be tested before production approval. A confirmation prompt is not a substitute for denying write operations.
@@ -22,7 +22,7 @@ This page documents the implementation represented in the source repository. **S
 
 | Area | Current source baseline | Release implication |
 | --- | --- | --- |
-| Frontend catalogue | `live: false` | Teams is not marked live in the frontend catalogue. |
+| Frontend catalogue | `live: true` | Teams is listed as live in the frontend catalogue; runtime availability is not established by this flag. |
 | Backend tools | Read and write tools are registered | Enforce a server-side read-only allowlist. |
 | OAuth scopes | Includes write-capable scopes | Reduce scopes to the minimum required for approved read operations. |
 | OAuth protection | PKCE is not demonstrated; JWT is passed in a query parameter | Review and harden the authorization flow. |
@@ -33,7 +33,7 @@ This page documents the implementation represented in the source repository. **S
     **Current implementation** describes behavior indicated by the source. **Required before release** identifies work or verification that remains outstanding. Do not interpret a listed test or requirement as evidence that it has already passed.
 
 
-> ****Implementation status:**** Backend tools, Microsoft Graph client functions, and OAuth handlers exist in the repository. The frontend integration catalogue currently marks Microsoft Teams as `live: false`.
+> ****Implementation status:**** Backend tools, Microsoft Graph client functions, and OAuth handlers exist in the repository. The frontend integration catalogue currently marks Microsoft Teams as `live: true`; this does not establish that an individual tenant is connected or that provider operations pass.
 
 >
 
@@ -73,9 +73,9 @@ The frontend catalogue is defined in `frontend/src/lib/plugins.ts`. The Microsof
 
 * Authentication label: `Sign in with Microsoft`
 
-* `live`: `false`
+* `live`: `true`
 
-Treat this as the current frontend catalogue status. It does not establish that the integration is enabled for users or that every backend endpoint is functional.
+Treat this as the current frontend catalogue flag only. It does not establish that the integration is connected for a tenant or that every backend endpoint is functional.
 
 The chat plugin is implemented in `chat/package/app/plugins/teams/plugin.py`. Its `health_check` checks the Microsoft identity platform's OpenID configuration endpoint; this verifies identity-provider connectivity, not successful access to the user's Teams data.
 
@@ -83,19 +83,24 @@ The chat plugin is implemented in `chat/package/app/plugins/teams/plugin.py`. It
 
 The Teams plugin registers the following tools.
 
-| Tool              | Category | Purpose                                           | Initial read-only release  |
-| ----------------- | -------- | ------------------------------------------------- | -------------------------- |
-| `list_teams`      | `READ`   | List teams the user has joined                    | Allowed after verification |
-| `list_channels`   | `READ`   | List channels for a team                          | Allowed after verification |
-| `get_messages`    | `READ`   | Retrieve recent messages from a channel           | Allowed after verification |
-| `get_user_info`   | `READ`   | Retrieve the current user's Microsoft 365 profile | Allowed after verification |
-| `list_members`    | `READ`   | List members of a team                            | Allowed after verification |
-| `search_messages` | `READ`   | Search messages in a team                         | Allowed after verification |
-| `send_message`    | `WRITE`  | Send a message to a channel                       | Must be blocked            |
+| Tool | Category | Purpose | Initial read-only release |
+|---|---|---|---|
+| `list_teams` | `READ` | Lists teams the user has joined | Allow after verification |
+| `list_channels` | `READ` | Lists channels for a team | Allow after verification |
+| `get_messages` | `READ` | Retrieves channel messages | Allow after verification |
+| `get_message_replies` | `READ` | Retrieves message replies | Allow after verification |
+| `list_chats` | `READ` | Lists chats | Allow after verification |
+| `get_chat_messages` | `READ` | Retrieves chat messages | Allow after verification |
+| `get_user_info` | `READ` | Retrieves user information | Allow after verification |
+| `list_members` | `READ` | Lists team members | Allow after verification |
+| `search_messages` | `READ` | Searches messages | Allow after verification |
+| `send_message` | `WRITE` | Sends a message | Block |
+| `update_message` | `WRITE` | Updates a message | Block |
+| `delete_message` | `DESTRUCTIVE` | Deletes a message | Block |
 
-The `send_message` tool requires confirmation and has a configured rate limit of 10. Confirmation is not equivalent to a strict read-only boundary. The server-side execution path must reject message sending before it reaches Microsoft Graph.
+All nine registered `READ` tools declare a rate limit of 30. `send_message` and `update_message` declare 10; `delete_message` also declares 10. These application-level settings do not replace Microsoft Graph throttling handling.
 
-The read tools have configured rate limits of 30. These are application-level rate-limit settings, not substitutes for Microsoft Graph throttling handling.
+`send_message` and `update_message` require confirmation in the current Chat dispatch path; destructive operations are also approval-protected. Confirmation is not equivalent to a strict read-only boundary. The read-only release must deny all three state-changing tools before Microsoft Graph invocation.
 
 ## 4. Architecture and request flow
 
@@ -103,7 +108,7 @@ The principal source files are:
 
 * `chat/package/app/plugins/teams/plugin.py` — tool definitions, token retrieval, dispatch, and result sanitization.
 
-* `chat/package/app/plugins/teams/client.py` — Microsoft Graph requests made by the chat-side plugin.
+* `integrations/package/app/managers/teams_client.py` — Microsoft Graph requests made by the chat-side plugin.
 
 * `integrations/package/app/handlers/integration_handlers.py` — Teams OAuth handlers, token resolution, and HTTP routes.
 
@@ -270,21 +275,21 @@ Never put client secrets, access tokens, refresh tokens, or application JWTs in 
 
 ### 6.2 OAuth scopes requested by the current source
 
-The Teams OAuth handler requests:
+The Teams OAuth handler in `integrations/package/app/handlers/integration_handlers.py` requests the following scopes:
 
-* `Team.ReadBasic.All`
+| Scope | Purpose and capability indicated by the declaration |
+|---|---|
+| `Team.ReadBasic.All` | Read basic team information |
+| `Channel.ReadBasic.All` | Read basic channel information |
+| `ChannelMessage.Read.All` | Read channel messages |
+| `ChannelMessage.Send` | Send channel messages; write-capable |
+| `ChannelMessage.ReadWrite` | Read and write channel messages; write-capable |
+| `TeamMember.Read.All` | Read team-member information |
+| `User.ReadBasic.All` | Read basic user information |
+| `Chat.ReadWrite` | Read and write chats; write-capable |
+| `offline_access` | Request refresh-token capability |
 
-* `Channel.ReadBasic.All`
-
-* `ChannelMessage.Send`
-
-* `Chat.ReadWrite`
-
-* `offline_access`
-
-These are the scopes declared in the current handler. They are not a guarantee that all registered operations have sufficient permissions or that consent has been granted.
-
-`ChannelMessage.Send` and `Chat.ReadWrite` grant write capabilities beyond the initial read-only requirement. In addition, the source's read operations must be checked against the actual Microsoft Graph permission requirements for listing teams, channels, channel messages, members, and profile information.
+The combined handler request contains three write-capable permissions (`ChannelMessage.Send`, `ChannelMessage.ReadWrite`, and `Chat.ReadWrite`); it is not a read-only scope set. These are requested permissions, not proof of tenant consent or successful access to every Graph operation.
 
 ****Required before release:****
 
@@ -298,7 +303,7 @@ These are the scopes declared in the current handler. They are not a guarantee t
 
 * Keep the server-side read-only allowlist as a separate control; OAuth scopes alone are not the operation-level allowlist.
 
-The plugin also declares `REQUIRED_SCOPES` in `chat/package/app/plugins/teams/plugin.py`. Verify whether this constant is enforced anywhere. A declared constant must not be assumed to enforce the OAuth consent or authorization policy automatically.
+The chat plugin separately declares `REQUIRED_SCOPES` in `chat/package/app/plugins/teams/plugin.py`; that constant contains `Team.ReadBasic.All`, `Channel.ReadBasic.All`, and `ChannelMessage.Send`. It is not the same as the full handler request above. Verify whether the constant is enforced anywhere. A declared constant must not be assumed to enforce OAuth consent or the operation-level authorization policy automatically.
 
 ### 6.3 OAuth flow and security findings
 
@@ -452,7 +457,7 @@ Apply these safeguards:
 
 | Symptom                                                 | What to investigate                                                                                                 |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Teams is shown as unavailable in the frontend           | Check the current `live: false` catalogue setting and deployment enablement.                                        |
+| Teams is shown as unavailable in the frontend           | Check the `live: true` catalogue entry, then verify deployment configuration, OAuth consent, and connection state; the catalogue flag is not a health check.                                        |
 | Teams cannot be connected                               | Verify client ID, client secret, redirect URI, tenant configuration, and Microsoft Entra app registration.          |
 | OAuth state is rejected                                 | Check state storage, expiry, single-use behavior, and callback parameters.                                          |
 | Token exchange fails                                    | Check the authorization code, redirect URI, app credentials, tenant endpoint, and sanitized provider error details. |
@@ -530,11 +535,11 @@ Do not solve connection problems by placing credentials in source code, URLs, lo
 
 ## 13. Source references
 
-* `frontend/src/lib/plugins.ts` — frontend catalogue status (`live: false`).
+* `frontend/src/lib/plugins.ts` — frontend catalogue status (`live: true`).
 
 * `chat/package/app/plugins/teams/plugin.py` — registered tools, tool categories, token retrieval, and dispatch.
 
-* `chat/package/app/plugins/teams/client.py` — chat-side Microsoft Graph client.
+* `integrations/package/app/managers/teams_client.py` — chat-side Microsoft Graph client.
 
 * `integrations/package/app/handlers/integration_handlers.py` — OAuth flow, token resolution, refresh, and Teams routes.
 
@@ -550,9 +555,9 @@ Do not solve connection problems by placing credentials in source code, URLs, lo
 
 Do not mark Microsoft Teams production-ready until the frontend enablement state, OAuth security, tenant model, delegated permissions, token fallback, Graph endpoint behavior, and server-side read-only restrictions have been verified.
 
-The current source marks Teams as `live: false`, registers `send_message`, requests write-capable Graph scopes, and contains a token fallback that requires careful review. The OAuth implementation also does not currently demonstrate PKCE protection.
+The current source marks Teams as `live: true`, registers `send_message`, requests write-capable Graph scopes, and contains a token fallback that requires careful review. The OAuth implementation also does not currently demonstrate PKCE protection.
 
-Resolve these issues and verify the full connection and read-only flows before describing Microsoft Teams as a supported, strictly read-only integration.
+Resolve the token and scope concerns and verify the full connection flow before describing Microsoft Teams as operational. The listed `live: true` catalogue status does not establish strict read-only enforcement; direct provider routes and write-capable operations require separate controls and tests.
 
 ## :material-text-box-search-outline: Release review notes
 

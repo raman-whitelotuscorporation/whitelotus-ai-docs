@@ -49,61 +49,42 @@ The repository contains a chat service, agent workflow code, model-provider conf
 
 - Chat request processing and response generation.
 - Streaming-related response paths.
-- Agent nodes for intent handling and tool execution.
+- LangGraph nodes `load_context`, `agent_loop`, and `llm`; the agent loop performs model/tool iterations internally.
 - Plugin discovery and dispatch.
 - Permission checks and confirmation handling for write-capable operations.
+- Durable, tenant/user/session-scoped pending-action records for `WRITE` and `DESTRUCTIVE` operations, binding approval to the stored action ID and payload hash; the default expiry is 900 seconds (`CONFIRMATION_TTL_SECONDS`). The approval mechanism is not a strict read-only allowlist.
 - Plugin connectivity checks and tool-call metrics.
 
 The diagram below is a **conceptual view of the feature path**, not a deployment diagram or guarantee that every branch currently passes acceptance tests.
 
 ```mermaid
 flowchart TD
-    A(["User Request"])
-    B["Chat Processing"]
-    C["Agent Workflow"]
-    D["Intent \n and  \n Context Handling"]
-    E{"Need a \n Provider Tool?"}
-    F["Model Response"]
-    G["Tool Discovery \n and \n Dispatch"]
-    H["Permission \n and \n Policy Checks"]
-    I["Provider \n Operation"]
-    J["Result \n Formatting"]
-    K(["Response \n Delivery"])
+    A(["User request"]) --> B["load_context"]
+    B --> C{"Direct response?"}
+    C -->|Yes| H["llm response node"]
+    C -->|No| D["agent_loop<br/>model-driven reasoning"]
+    D --> E{"Registered tool call?"}
+    E -->|No| H
+    E -->|Yes| F["Permission and<br/>approval gate"]
+    F --> G["Tool registry dispatch"]
+    G --> I["Provider result"]
+    I --> D
+    H --> J(["Stream response"])
 
-    A --> B
-    B --> C
-    C --> D
-    D --> E
-    E -->|No| F
-    E -->|Yes| G
-    G --> H
-    H --> I
-    I --> J
-    F --> K
-    J --> K
-
-    %% Pastel fills and colored outlines.
-    classDef request fill:#E8F0FE,stroke:#4F83CC,stroke-width:1.5px,color:#23345B
-    classDef orchestration fill:#EDE9FE,stroke:#7C3AED,stroke-width:1.5px,color:#3B267A
-    classDef processing fill:#E0F7FA,stroke:#0891B2,stroke-width:1.5px,color:#164E63
-    classDef authorization fill:#FFF2CC,stroke:#D97706,stroke-width:1.5px,color:#7C3E00
-    classDef response fill:#DDF5E5,stroke:#25804B,stroke-width:1.5px,color:#16452B
-    classDef decision fill:#FCE8E6,stroke:#C2410C,stroke-width:2px,color:#7F2718
-
+    classDef request fill:#E8F0FE,stroke:#4F83CC,color:#23345B
+    classDef orchestration fill:#EDE9FE,stroke:#7C3AED,color:#3B267A
+    classDef policy fill:#FFF2CC,stroke:#D97706,color:#7C3E00
+    classDef output fill:#DDF5E5,stroke:#25804B,color:#16452B
     class A request
-    class B,C,D orchestration
-    class F,G,I processing
-    class H authorization
-    class J,K response
-    class E decision
-
-    %% Theme-independent connector styling.
+    class B,D,G,I orchestration
+    class C,E,F policy
+    class H,J output
     linkStyle default stroke:#9CA3AF,stroke-width:1.3px
 ```
 
 ### What must be verified
 
-- Intent classification and tool selection for clear, ambiguous, and multi-part requests.
+- Model-driven request interpretation and tool selection for clear, ambiguous, follow-up, and multi-part requests; `load_context` parses structured UI action payloads and does not classify natural-language intent.
 - Whether streaming starts, continues, and terminates correctly under normal and error conditions.
 - Provider timeouts, invalid credentials, unavailable dependencies, and malformed tool responses.
 - Retry behavior and whether a failed operation can be executed more than once.
@@ -126,10 +107,10 @@ The inspected chat-service startup code registers six plugin implementations:
 | [:material-google-drive: Google Drive](../integrations/google-drive.md)| Google Drive plugin | `live: true` |
 | [:material-gmail: Google Gmail](../integrations/gmail.md) | Email plugin | `live: true` |
 | [:material-calendar: Google Calendar](../integrations/google-calendar.md) | Google Calendar plugin | `live: true` |
-| [:material-microsoft-teams: Microsoft Teams](../integrations/microsoft-teams.md) | Teams plugin | `live: false` |
+| [:material-microsoft-teams: Microsoft Teams](../integrations/microsoft-teams.md) | Teams plugin | `live: true` |
 
 !!! warning "A catalogue flag is not a health check"
-    The frontend `live` flag is a catalogue setting only. Backend registration likewise does not prove that OAuth, credentials, provider APIs, tenant settings, or a user's connection are functioning. Microsoft Teams is marked `live: false` in the inspected frontend catalogue, so its user-facing availability must be treated as unverified until tested.
+    The frontend `live` flag is a catalogue setting only. Backend registration likewise does not prove that OAuth, credentials, provider APIs, tenant settings, or a user's connection are functioning. Microsoft Teams is marked `live: true` in the inspected frontend catalogue, but runtime availability remains unverified until OAuth and provider calls are tested.
 
 ### 4.2 Operation inventory
 
@@ -146,12 +127,28 @@ The lists below reflect tool definitions recorded during source inspection. They
         - `list_projects`
         - `search_issues`
         - `get_issue`
+        - `search_users`
+        - `list_sprint_issues`
+        - `get_issue_changelog`
+        - `get_issue_links`
+        - `list_epic_children`
+        - `list_boards`
+        - `list_sprints`
 
-    - **Write-capable operation**
+    - **Write-capable operations**
 
         ---
 
         - `create_issue`
+        - `update_issue`
+        - `transition_issue`
+        - `add_comment`
+
+    - **Destructive operation**
+
+        ---
+
+        - `delete_issue`
 
     </div>
 
@@ -170,12 +167,23 @@ The lists below reflect tool definitions recorded during source inspection. They
 
         - `list_channels`
         - `get_channel_history`
+        - `search_messages`
+        - `get_thread_replies`
+        - `get_user`
+        - `get_channel_info`
 
-    - **Write-capable operation**
+    - **Write-capable operations**
         
         ---
 
         - `send_message`
+        - `update_message`
+
+    - **Destructive operation**
+
+        ---
+
+        - `delete_message`
     
     </div>
 
@@ -201,6 +209,8 @@ The lists below reflect tool definitions recorded during source inspection. They
         - `search_starred_files`
         - `list_folders`
         - `list_permissions`
+        - `read_spreadsheet_range`
+        - `read_file_content`
 
     - **Write-capable operations**
 
@@ -209,10 +219,16 @@ The lists below reflect tool definitions recorded during source inspection. They
         - `create_folder`
         - `move_file`
         - `create_file`
-        - `delete_file`
         - `rename_file`
+        - `update_file_content`
         - `copy_file`
         - `star_file`
+
+    - **Destructive operations**
+
+        ---
+
+        - `delete_file`
         - `share_file`
         - `remove_permission`
     
@@ -232,13 +248,16 @@ The lists below reflect tool definitions recorded during source inspection. They
         ---
 
         - `gmail_query`
+        - `get_profile`
         - `get_inbox_stats`
         - `read_inbox`
         - `get_email`
         - `get_thread`
         - `list_attachments`
         - `download_attachment`
+        - `read_attachment_text`
         - `read_drafts`
+        - `get_label_stats`
         - `list_labels`
 
     - **Write-capable operations**
@@ -254,12 +273,15 @@ The lists below reflect tool definitions recorded during source inspection. They
         - `mark_unread`
         - `archive_email`
         - `star_email`
+        - `update_draft`
 
-    - **Destructive operation**
+    - **Destructive operations**
 
         ---
         
         - `trash_email`
+        - `delete_draft`
+        - `delete_email`
     
     </div>
 
@@ -277,18 +299,26 @@ The lists below reflect tool definitions recorded during source inspection. They
         ---
 
         - `list_events`
+        - `list_calendars`
+        - `get_event`
 
     - **Write-capable operations**
         
         ---
 
         - `create_event`
+        - `update_event`
+
+    - **Destructive operation**
+
+        ---
+
         - `delete_event`
     
     </div>
 
     !!! warning "Deletion classification"
-        The inspected source categorizes `delete_event` as `WRITE`. Do not assume it receives stricter destructive-operation handling unless the actual policy and dispatch behavior are verified.
+        The current tool definition categorizes `delete_event` as `DESTRUCTIVE`. The central Chat dispatch path requires an approved pending action for both `WRITE` and `DESTRUCTIVE` tools; strict read-only mode must still deny it independently.
 
     !!! info "More details: Visit the [:material-calendar: Google Calendar Integration](../integrations/google-calendar.md)."
         
@@ -303,20 +333,30 @@ The lists below reflect tool definitions recorded during source inspection. They
         - `list_teams`
         - `list_channels`
         - `get_messages`
+        - `get_message_replies`
+        - `list_chats`
+        - `get_chat_messages`
         - `get_user_info`
         - `list_members`
         - `search_messages`
 
-    - **Write-capable operation**
+    - **Write-capable operations**
 
         ---
         
         - `send_message`
+        - `update_message`
+
+    - **Destructive operation**
+
+        ---
+
+        - `delete_message`
     
     </div>
     
     !!! warning "Availability not established"
-        The inspected frontend catalogue sets the Teams `live` flag to `false`. Verify configuration, connection flows, provider permissions, and representative read operations before claiming user-facing availability.
+        The inspected frontend catalogue sets the Teams `live` flag to `true`. Verify configuration, connection flows, provider permissions, and representative operations before claiming runtime availability.
 
     !!! info "More details: Visit the [:material-microsoft-teams: Microsoft Teams Integration](../integrations/microsoft-teams.md)."
         
@@ -334,7 +374,7 @@ The plugin framework defines four operation categories:
 | `DESTRUCTIVE` | Destructive operation | Deny in the read-only release. |
 | `UTILITY` | Utility operation | Allow only if explicitly reviewed and safe for the release. |
 
-The default policy described in the inspected source allows `READ` and `UTILITY`, requires confirmation for `WRITE`, and denies `DESTRUCTIVE`. The registry also checks permissions during dispatch and requires confirmation for write-capable and destructive tools. This is a confirmation/permission mechanism; it is not, by itself, a strict read-only policy.
+The default policy in `chat/package/app/plugins/permissions.py` allows `READ` and `UTILITY`, and requires confirmation for both `WRITE` and `DESTRUCTIVE`; unknown categories are denied. The dispatch layer independently treats `WRITE` and `DESTRUCTIVE` tools as approval-protected. The registry also checks permissions during dispatch and requires confirmation for write-capable and destructive tools. This is a confirmation/permission mechanism; it is not, by itself, a strict read-only policy.
 
 ### :material-shield-lock: Required controls before claiming read-only compliance
 

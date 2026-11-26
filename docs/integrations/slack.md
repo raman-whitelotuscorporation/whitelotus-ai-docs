@@ -15,7 +15,7 @@ Connect WhiteLotusAI to Slack to discover accessible channels and retrieve recen
 !!! WARNING
     **Release status: Not approved for production read-only use.**
 
-    The repository contains channel-reading and message-posting capabilities. The initial release must enforce a server-side read-only policy, remove unnecessary write scopes, and resolve shared-token fallback behavior before production approval.
+    The repository contains channel-reading and message-posting capabilities. The current OAuth request includes `chat:write` and `channels:join`, so the requested permission set is not read-only. The initial release requirement is to enforce a server-side read-only policy, review and minimize action/write scopes, and resolve shared-token fallback behavior before production approval.
 
 [Slack API documentation](https://api.slack.com/methods) **·** [Slack OAuth documentation](https://api.slack.com/authentication/oauth-v2) **·** [Slack permissions](https://api.slack.com/scopes)
 
@@ -55,15 +55,21 @@ Message posting is present in the source code but must remain unavailable in the
 
 The chat plugin is located at `chat/package/app/plugins/slack/plugin.py`.
 
-| Tool | Category | Purpose | Initial release |
+| Tool | Category | Purpose | Initial read-only release |
 |---|---|---|---|
-| `list_channels` | `READ` | List accessible Slack channels | Allowed after authorization |
-| `get_channel_history` | `READ` | Retrieve recent channel messages | Allowed after authorization |
-| `send_message` | `WRITE` | Post a message to a Slack channel | **Blocked** |
+| `list_channels` | `READ` | List accessible Slack channels | Allow after authorization |
+| `get_channel_history` | `READ` | Retrieve recent channel messages | Allow after authorization |
+| `search_messages` | `READ` | Search messages | Allow after authorization |
+| `get_thread_replies` | `READ` | Retrieve replies in a thread | Allow after authorization |
+| `get_user` | `READ` | Retrieve user details | Allow after authorization |
+| `get_channel_info` | `READ` | Retrieve channel details | Allow after authorization |
+| `send_message` | `WRITE` | Post a message to a Slack channel | Block |
+| `update_message` | `WRITE` | Update a message | Block |
+| `delete_message` | `DESTRUCTIVE` | Delete a message | Block |
 
-The `send_message` tool has a confirmation requirement and a configured rate limit of 10. Neither mechanism establishes a read-only security boundary.
+The `send_message` and `update_message` tools have configured rate limits of 10; `delete_message` also has a configured rate limit of 10. `get_thread_replies` has a configured rate limit of 1. These application-level limits do not establish a read-only security boundary.
 
-The plugin's intent-routing logic recognizes Slack-related phrases and channel names such as `#general`. Requests containing words such as “send,” “post,” “notify,” or “message” may be routed to the write tool.
+Natural-language tool selection is handled by the model-driven Chat agent loop. The Slack plugin exposes the registered schemas above; source inspection does not establish a separate keyword-based Slack intent router.
 
 **Security rule:** conversational instructions, tool descriptions, confirmation prompts, and rate limits must never substitute for server-side authorization.
 
@@ -74,7 +80,7 @@ The integration spans the chat plugin, tool registry, integrations service, cred
 ```mermaid
 flowchart TD
     U["User request"] --> C["Chat service"]
-    C --> P["Intent\n and\n tool selection"]
+    C --> P["Agent loop\nmodel-driven tool selection"]
     P --> R{"Registered tool\n allowed?"}
     R -->|No| D["Reject operation"]
     R -->|Yes| A["Authenticate\n internal request"]
@@ -105,12 +111,12 @@ The diagram describes the intended secure request flow, including controls that 
 
 | Component | Repository path | Responsibility |
 |---|---|---|
-| Chat plugin | `chat/package/app/plugins/slack/plugin.py` | Tool definitions, intent routing, dispatch, response formatting |
+| Chat plugin | `chat/package/app/plugins/slack/plugin.py` | Tool definitions and execution |
 | Tool registry | `chat/package/app/plugins/registry.py` | Tool registration, dispatch, permission checks |
 | Permission policy | `chat/package/app/plugins/permissions.py` | Default tool-category permissions |
 | OAuth and API routes | `integrations/package/app/handlers/integration_handlers.py` | OAuth callbacks, token resolution, Slack routes |
 | Slack API client | `integrations/package/app/managers/slack_client.py` | Slack Web API requests and response handling |
-| Alternate handlers | `integrations/package/app/handlers/slack_handlers.py` | Additional or legacy Slack operations; reachability requires verification |
+| Shared integration handlers | `integrations/package/app/handlers/integration_handlers.py` | Slack HTTP routes, OAuth callbacks, and token resolution |
 | Settings | `integrations/package/app/settings.py` | Slack and service configuration |
 
 The chat plugin sends `X-User-Id` and `X-Internal-Secret` headers when a user ID is available. Every protected route must authenticate the internal caller, validate the user identity, and reject untrusted external requests.
@@ -225,21 +231,23 @@ Required OAuth safeguards:
 
 ### 4.4 Requested OAuth scopes
 
-The current authorization handler requests:
+The current authorization handler in `integrations/package/app/handlers/integration_handlers.py` requests the following bot-token scopes and a separate user-token scope:
 
-| Scope | Purpose | Initial read-only release |
+| Token grant | Scope | Purpose and capability |
 |---|---|---|
-| `channels:read` | Discover public channels | Retain if required |
-| `channels:history` | Read public-channel history | Retain if required |
-| `groups:read` | Discover accessible private channels | Retain if required |
-| `groups:history` | Read accessible private-channel history | Retain if required |
-| `chat:write` | Post messages | Remove unless explicitly approved |
+| Bot | `channels:read` | Discover public channels |
+| Bot | `channels:history` | Read public-channel history |
+| Bot | `groups:read` | Discover accessible private channels |
+| Bot | `groups:history` | Read accessible private-channel history |
+| Bot | `chat:write` | Post messages; write-capable |
+| Bot | `channels:join` | Allow the app/bot to join public channels; this changes channel membership |
+| Bot | `users:read` | Read basic user information |
+| User | `search:read` | Search messages using a separate user-token grant |
 
-Confirm the exact scope requirements against the Slack API methods and token type used by the implementation.
+The callback stores the bot token and its returned scopes under the `slack` connection. When Slack returns a user access token and user scopes, the handler stores them separately under `slack_search` for message search. The exact requested `scope` and `user_scope` values are declared separately as `_SLACK_SCOPES` and `_SLACK_USER_SCOPES`.
 
-!!! IMPORTANT
-    
-    Removing `chat:write` from the OAuth request is necessary for least privilege, but it is not sufficient by itself. The server-side tool policy and message-posting route must also deny write operations. Existing grants may need to be revoked or reauthorized, depending on the approved migration procedure.
+!!! warning "The requested Slack scope set is not read-only"
+    `chat:write` grants message-posting capability, while `channels:join` permits the app to join public channels. Removing `chat:write` alone would not make the full integration strictly read-only. Review both the bot and user-token grants, the provider methods that need them, and the server-side denial of every prohibited mutation. Existing grants may require reauthorization after a scope change.
 
 The presence of `SLACK_SIGNING_SECRET` in configuration does not establish that inbound request-signature verification exists. If Slack events, commands, or webhooks are enabled, verify signature validation, timestamp freshness checks, and replay protection separately.
 
@@ -398,7 +406,7 @@ The following controls are mandatory for the initial release.
 | Alternate handlers | Every reachable handler follows the same security policy |
 | Provider invocation | Denied write operations never call `chat.postMessage` |
 
-The repository also contains `integrations/package/app/handlers/slack_handlers.py`. Verify whether these alternate handlers are registered or otherwise reachable. Any reachable route must enforce the same identity, credential-isolation, and read-only requirements.
+The Slack OAuth and provider HTTP route declarations in this checkout are centralized in `integrations/package/app/handlers/integration_handlers.py`; there is no separate `slack_handlers.py` module. Review each registered route for authenticated caller identity, tenant/user-bound connection resolution, and enforcement of the read-only release requirement. Direct HTTP mutation routes must be reviewed independently of the Chat tool-confirmation path.
 
 ### :material-traffic-light-outline: Recommended release gate
 
@@ -501,10 +509,10 @@ Use these checklists as release acceptance criteria. Mark an item complete only 
 
 | File | Review scope |
 |---|---|
-| `chat/package/app/plugins/slack/plugin.py` | Registered tools, intent routing, dispatch, and response formatting |
+| `chat/package/app/plugins/slack/plugin.py` | Registered tool schemas, categories, dispatch, and response formatting; natural-language tool selection occurs in the model-driven agent loop |
 | `integrations/package/app/handlers/integration_handlers.py` | OAuth, token resolution, channel/history routes, and posting route |
 | `integrations/package/app/managers/slack_client.py` | Slack API calls, request limits, and timeout behavior |
-| `integrations/package/app/handlers/slack_handlers.py` | Alternate handlers and reachability |
+| `integrations/package/app/handlers/integration_handlers.py` | Slack OAuth, channel, message, search, thread, and mutation route declarations |
 | `chat/package/app/plugins/registry.py` | Tool registration, dispatch, and permission checks |
 | `chat/package/app/plugins/permissions.py` | Default tool-category permissions |
 | `integrations/package/app/settings.py` | Slack and service configuration |

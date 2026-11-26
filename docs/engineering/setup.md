@@ -20,7 +20,7 @@ A typical local development environment includes the following layers:
 | User interface | Next.js, TypeScript, Tailwind CSS | Web application and chat workspace |
 | API and application services | REST API, chat, session, user, RAG, integrations | Requests, orchestration, identity, retrieval, and provider access |
 | Infrastructure | PostgreSQL with pgvector, Redis, RabbitMQ | Persistent data, caching/rate limiting, and messaging |
-| Model runtime |Qwen-3.5:9B Model configured endpoint, if enabled | configured model inference |
+| Model runtime | OpenRouter by default; OpenAI and Ollama are also supported by Chat settings | Model inference selected through environment configuration |
 | External providers | OAuth-enabled integrations, if being tested | Authorized access to connected services |
 
 ```mermaid
@@ -45,10 +45,10 @@ flowchart TB
     subgraph Application["Application Services"]
         direction TB
         CHAT["Chat\n and\n Orchestration<br/>FastAPI :8001"]
-        SESSION["Session\n Service<br/>:8002"]
-        USER["User\n Service<br/>:8005"]
-        RAG["RAG\n Service<br/>:8004"]
-        INT["Integrations\n Service<br/>:8006"]
+        SESSION["Session\n Worker<br/>RabbitMQ"]
+        USER["User\n Worker<br/>RabbitMQ"]
+        RAG["RAG\n Worker<br/>RabbitMQ"]
+        INT["Integrations\n Service<br/>FastAPI :8006"]
     end
 
     subgraph Infrastructure["Supporting Infrastructure"]
@@ -66,11 +66,12 @@ flowchart TB
     FE -->|"HTTP API\n requests"| API
 
     API --> CHAT
-    API --> SESSION
-    API --> USER
-
-    CHAT --> RAG
-    CHAT --> INT
+    API --> MQ
+    CHAT --> MQ
+    INT --> MQ
+    MQ --> SESSION
+    MQ --> USER
+    MQ --> RAG
 
     %% Infrastructure dependencies
     SESSION --> PG
@@ -98,7 +99,7 @@ flowchart TB
 
     class Dev,FE frontend
     class API gateway
-    class CHAT,SESSION,USER,RAG,INT,NOTIFY application
+    class CHAT,SESSION,USER,RAG,INT application
     class MQ messaging
     class PG,REDIS infrastructure
     class MODEL model
@@ -127,7 +128,7 @@ Install the tools required for the components you intend to run.
 | Git | Installed and configured | Source control |
 | Python | 3.12 or newer, subject to service configuration | Python backend services |
 | `uv` | Compatible with the repository configuration | Python environment and dependency management |
-| Node.js | Node.js 22 is the observed development baseline | Frontend tooling |
+| Node.js | Node.js `24` (`frontend/.nvmrc`; Docker uses `node:24-alpine`) | Frontend tooling |
 | npm | Installed with Node.js | Frontend dependencies and scripts |
 | Docker | Installed and running | Containerized dependencies and services |
 | Docker Compose | Compose v2 recommended | Local infrastructure orchestration |
@@ -137,7 +138,7 @@ Install the tools required for the components you intend to run.
 | Provider credentials | Only for integrations under test | External application access |
 | Model runtime | Only for the selected model configuration | Inference, if enabled |
 
-The repository audit previously observed Node.js `22.23.2` and npm `10.9.8`. These are observed versions, not a guarantee that every environment must use those exact patch releases.
+The repository pins the Node.js major version as `24`. Use a compatible Node.js 24 installation; the Docker image uses `node:24-alpine`. The npm patch version is provided by the selected Node.js distribution and is not separately pinned in `.nvmrc`.
 
 ### :material-check-all: Verify the toolchain
 
@@ -260,7 +261,7 @@ cat pyproject.toml
 cat Makefile
 ```
 
-The service Makefiles observed in the repository use:
+The service Makefiles use the following dependency-install command:
 
 ```bash
 uv sync --all-extras
@@ -286,15 +287,11 @@ Before starting or testing a service, review its Makefile:
 cat Makefile
 ```
 
-Repository Makefiles have used patterns such as the following:
+The HTTP application services expose Uvicorn entry points: REST API (`8000`), Chat (`8001`), and Integrations (`8006`). Session, User, and RAG are RabbitMQ workers in their current `package.app.main` entry points. The Makefiles in those worker directories still contain `uvicorn package.app.main:app` `run` targets, which do not match the current worker entry points. Do not use those worker Makefile `run` targets as verified startup instructions.
 
-```bash
-uv run uvicorn <APPLICATION_MODULE> --reload
-uv run coverage run -m pytest
-uvx ruff check .
-```
+The container startup scripts use `python -m package.app.main` for Session, User, and RAG; Session and User run their Alembic migrations before starting. Their supported container startup path is defined by their `config/run.sh` and Dockerfiles.
 
-These are patterns, not universal commands. Replace `<APPLICATION_MODULE>` with the actual ASGI import path and use the target names and arguments defined by the service. Do not copy a placeholder literally or assume every service exposes the same targets.
+For the HTTP services, inspect each service's Makefile or Docker startup script before running Uvicorn. The per-service `test` Makefile targets run `uv run coverage run -m pytest ${module}`, produce a coverage report, and then run `uvx ruff check`; confirm test selection and external dependencies before execution.
 
 ## 6. Set up the frontend
 
@@ -306,10 +303,10 @@ Navigate to the frontend directory identified by the current repository:
 
 ```bash
 cd frontend
-npm install
+npm ci
 ```
 
-If the repository commits a lockfile and specifies a reproducible installation command, prefer that documented procedure—for example, `npm ci` when appropriate for the project's lockfile and workflow.
+The repository includes `frontend/package-lock.json`; use `npm ci` to install the lockfile-defined dependency tree.
 
 ### 6.2 Start the development server
 
@@ -393,11 +390,7 @@ sed -n '1,220p' user/config/migrate.sh
 sed -n '1,220p' session/config/migrate.sh
 ```
 
-Check the relevant service's Alembic configuration and migration files to identify the supported initialization command. Where the service configuration confirms Alembic is used, the standard command is:
-
-```bash
-uv run alembic upgrade head
-```
+Check the relevant service's Alembic configuration and migration files to identify the supported initialization command. The User and Session migration scripts invoke Alembic with their service configuration at `/opt/app/alembic.ini` inside the image. Their Makefile migration targets use `uv run alembic -c ./package/alembic.ini upgrade head`. Do not omit the `-c` configuration argument when running the repository target locally.
 
 Run it from the appropriate service directory, with the intended development database configured.
 
@@ -409,15 +402,15 @@ After migration, inspect the service logs and verify the database state. Do not 
 
 ## 9. Start the application services
 
-The following ports are documented in the development architecture. Verify host bindings and enabled services against the active configuration.
+The following host mappings are declared in the development Compose file. A declared mapping is not proof that an HTTP listener is running; the Session, RAG, and User processes currently start RabbitMQ consumers.
 
 | Service | Documented port | Responsibility |
 |---|---:|---|
 | REST API gateway | `8000` | API entry point |
 | Chat service | `8001` | Conversation processing and orchestration |
-| Session service | `8002` | Session operations |
-| RAG service | `8004` | Retrieval and document processing |
-| User service | `8005` | User-related operations |
+| Session worker | `8002` mapped by Compose | RabbitMQ consumer; no HTTP server in current entry point |
+| RAG worker | `8004` mapped by Compose | RabbitMQ consumer; no HTTP server in current entry point |
+| User worker | `8005` mapped by Compose | RabbitMQ consumer; no HTTP server in current entry point |
 | Integrations service | `8006` | External application integrations |
 
 ### 9.1 Start a service directly
@@ -428,13 +421,7 @@ Use the service's Makefile or README to identify its development command:
 cat Makefile
 ```
 
-A documented development pattern is:
-
-```bash
-uv run uvicorn <APPLICATION_MODULE> --reload
-```
-
-Replace `<APPLICATION_MODULE>` with the actual ASGI application import path specified by the service. Run the command from the correct service directory and include any required host, port, or environment options from the repository instructions.
+The REST API, Chat, and Integrations services expose FastAPI applications and have Uvicorn-based Makefile targets. Session, User, and RAG are workers whose current module entry points start RabbitMQ listeners, not ASGI applications. Their Makefile `run` targets still use `uvicorn ...:app`; that mismatch must be resolved before those targets are treated as usable. For workers, follow the container `config/run.sh` script after confirming required infrastructure and environment variables.
 
 ### 9.2 Start services with Compose
 

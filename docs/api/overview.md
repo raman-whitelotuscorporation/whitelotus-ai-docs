@@ -41,6 +41,8 @@ flowchart TB
         Profile["Profile<br/>management"]
         Sessions["Sessions"]
         Admin["Administration"]
+        Organizations["Organizations"]
+        Memory["User memory"]
         RAG["RAG endpoints"]
         Proxy["Chat<br/>and<br/>proxy routing"]
     end
@@ -49,9 +51,10 @@ flowchart TB
         direction TB
         Chat["Chat service<br/>Streaming<br/>and<br/>chat\n processing"]
         Integrations["Integrations\n service<br/>Provider\n operations,<br/>OAuth,<br/>webhooks,<br/>MCP"]
-        User["User service"]
-        SessionService["Session service"]
-        RAGService["RAG service"]
+        Broker[("RabbitMQ broker")]
+        User["User worker<br/>RabbitMQ"]
+        SessionService["Session worker<br/>RabbitMQ"]
+        RAGService["RAG worker<br/>RabbitMQ"]
     end
 
     Client --> Gateway
@@ -59,25 +62,30 @@ flowchart TB
     Gateway --> Profile
     Gateway --> Sessions
     Gateway --> Admin
+    Gateway --> Organizations
+    Gateway --> Memory
     Gateway --> RAG
     Gateway --> Proxy
 
     Proxy -.->|"Effective route<br/>depends on<br/>configuration"| Chat
     Gateway -.->|"Configured service<br/>routing"| Integrations
-    Gateway -.->|"Supporting\n service surface;<br/>verify runtime path"| User
-    Gateway -.->|"Supporting\n service surface;<br/>verify runtime path"| SessionService
-    Gateway -.->|"Supporting\n service surface;<br/>verify runtime path"| RAGService
+    Gateway -->|"AMQP request/reply"| Broker
+    Broker -->|"Worker queue"| User
+    Broker -->|"Worker queue"| SessionService
+    Broker -->|"Worker queue"| RAGService
 
     %% Pastel fills with category-specific colored outlines.
 
     classDef client fill:#E8F0FE,stroke:#2563EB,stroke-width:1.5px,color:#23345B
     classDef gateway fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#3B267A
     classDef route fill:#E0E7FF,stroke:#6366F1,stroke-width:1.5px,color:#312E81
+    classDef broker fill:#FFF2CC,stroke:#D97706,stroke-width:1.5px,color:#7C3E00
     classDef service fill:#DDF5E5,stroke:#059669,stroke-width:1.5px,color:#16452B
 
     class Client client
     class Gateway gateway
-    class Auth,Profile,Sessions,Admin,RAG,Proxy route
+    class Auth,Profile,Sessions,Admin,Organizations,Memory,RAG,Proxy route
+    class Broker broker
     class Chat,Integrations,User,SessionService,RAGService service
 
     %% Transparent containers preserve the active documentation theme.
@@ -92,21 +100,21 @@ flowchart TB
 
 <small>The diagram is a logical orientation map, not a deployment topology or confirmation that every path is exposed. Verify the actual route mapping and service communication for the target environment.</small>
 
-| API surface | Responsibility identified in source | Source location |
+| API surface | Responsibility identified in source | Runtime interface |
 | --- | --- | --- |
-| REST API gateway | Main application API, authentication, profiles, sessions, administration, and RAG routes | `rest_api/package/app/` |
-| Chat service | Chat request processing and streaming | `chat/package/app/` |
-| Integrations service | External integrations, OAuth callbacks, integration operations, webhooks, and MCP endpoints | `integrations/package/app/` |
-| User service | User-related operations, including OAuth token management | `user/package/app/` |
-| Session service | Supporting session functionality | `session/package/app/` |
-| RAG service | Supporting retrieval-augmented generation functionality | `rag/package/app/` |
+| REST API gateway | Auth, profile, admin, organizations, sessions, user memory, RAG, and proxy routes | FastAPI HTTP on `8000` |
+| Chat service | Chat streaming, plugin management, tool schemas, health, and internal dispatch | FastAPI HTTP on `8001`; also consumes RabbitMQ |
+| Integrations service | Provider HTTP routes, webhooks, OAuth metadata/flows, and MCP | FastAPI HTTP on `8006` |
+| User worker | User, organization, membership, invitation, and OAuth-token handlers | RabbitMQ consumer; no HTTP server in its current entry point |
+| Session worker | Session, message history, summaries, and durable user-memory handlers | RabbitMQ consumer; no HTTP server in its current entry point |
+| RAG worker | Document ingestion, vector persistence, retrieval, and document operations | RabbitMQ consumer; no HTTP server in its current entry point |
 
 !!! note "Configuration is not deployment evidence"
     The inspected gateway configuration includes internal service URL defaults such as `http://chat:8001` and `http://integrations:8006`. These are configurable defaults; they do not establish the deployed network topology or prove that a route is reachable.
 
 ## 2. Gateway endpoint inventory
 
-The paths below were identified in the gateway route definitions. Unless overridden by configuration, the gateway API prefix is `/api`.
+The paths below were identified in the gateway route definitions. Unless overridden by configuration, the gateway API prefix is `/api`. The gateway also registers `GET /api/` for its root response and `GET /api/health` for health status; the prefix is configurable through `API_ROOT`.
 
 === "**Authentication**"
 
@@ -132,6 +140,37 @@ The paths below were identified in the gateway route definitions. Unless overrid
     Source: `rest_api/package/app/api/profile.py`
 
     The profile router declares a `JWTBearer` dependency. Verify the precise authentication and authorization behaviour against the implementation and tests before relying on it.
+
+=== "**Organizations**"
+
+    | Method | Path | Purpose |
+    | --- | --- | --- |
+    | `GET` | `/api/organizations/me` | Retrieve the caller's organization |
+    | `GET` | `/api/organizations/members` | List organization members |
+    | `GET` | `/api/organizations/invitations` | List invitations (administrator check in route) |
+    | `POST` | `/api/organizations/invitations` | Create an invitation |
+    | `POST` | `/api/organizations/invitations/{invitation_id}/reissue` | Reissue an invitation |
+    | `PUT` | `/api/organizations/members/{user_id}/role` | Update a member role |
+    | `DELETE` | `/api/organizations/members/{user_id}` | Remove an organization member |
+
+    Source: `rest_api/package/app/api/organizations.py`
+
+    The router declares `JWTBearer`; invitation and membership-management handlers also check the caller's organization role. Verify tenant membership and downstream enforcement with negative tests.
+
+=== "**User memory**"
+
+    | Method | Path | Purpose |
+    | --- | --- | --- |
+    | `GET` | `/api/memory` | List the caller's durable memories |
+    | `POST` | `/api/memory` | Add a memory |
+    | `PATCH` | `/api/memory/{memory_id}` | Update a memory |
+    | `DELETE` | `/api/memory/{memory_id}` | Delete a memory |
+    | `DELETE` | `/api/memory` | Clear the caller's memories |
+    | `PUT` | `/api/memory/enabled` | Enable or disable durable memory |
+
+    Source: `rest_api/package/app/api/memory.py`
+
+    The router declares `JWTBearer` and delegates to the Session worker through RabbitMQ. These are durable user-memory controls, separate from expiring Chat working memory in Redis.
 
 === "**Sessions**"
 
@@ -179,7 +218,7 @@ The paths below were identified in the gateway route definitions. Unless overrid
 
 The gateway contains a chat router and registers a catch-all proxy router after the other routers. The existence of a chat router does not prove that it directly implements every chat endpoint.
 
-The separate chat service registers its router under `/api/chat-svc`, including a streaming route at `/stream`.
+The separate Chat service registers its router under `/api/chat-svc`. Its current declared routes are `POST /stream`, `GET /ping`, `POST /internal/dispatch`, `POST /internal/dispatch/call`, `GET /tools/schemas`, `GET /health/plugins`, `GET /plugins`, `POST /plugins/{plugin_name}/connect`, and `DELETE /plugins/{plugin_name}/connect` (paths below the `/api/chat-svc` prefix).
 
 Relevant source locations:
 

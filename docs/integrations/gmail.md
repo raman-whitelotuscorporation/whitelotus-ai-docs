@@ -21,7 +21,7 @@ flowchart TD
     U["User request"] --> P["Email chat plugin"]
     P --> R["Conversational\n response"]
 
-    P --> Q["Intent\n and\n query processing"]
+    P --> Q["Agent loop\nmodel-driven query interpretation"]
     Q --> T["Tool selection\n and\n dispatch"]
     T -->|HTTP request| I["Integration\n service"]
 
@@ -48,12 +48,12 @@ The diagram represents the documented logical flow, not proof that every path is
 
 | Component | Source location | Responsibility |
 |---|---|---|
-| Email chat plugin | `chat/package/app/plugins/email/plugin.py` | Intent detection, natural-language query processing, tool definitions, and dispatch |
+| Email chat plugin | `chat/package/app/plugins/email/plugin.py` | Registered Gmail tool schemas, Gmail-specific query argument parsing, response formatting, and dispatch; natural-language tool selection occurs in the model-driven agent loop |
 | Integration handlers | `integrations/package/app/handlers/integration_handlers.py` | OAuth lifecycle, user-token resolution, HTTP routes, and request handling |
 | Gmail client | `integrations/package/app/managers/gmail_client.py` | Gmail API requests, retrieval, search, attachment processing, token refresh, and mailbox operations |
-| Additional Gmail handlers | `integrations/package/app/handlers/gmail_handlers.py` | Additional OAuth, inbox, search, and send handlers; registration and reachability require verification |
 
-The chat plugin constructs requests using `INTEGRATIONS_SERVICE_URL` and the `/api/integrations-svc` base path.
+
+The chat plugin constructs requests using `INTEGRATIONS_SERVICE_URL` and the `/api/integrations-svc` base path. The inspected Gmail OAuth and provider HTTP routes are declared centrally in `integrations/package/app/handlers/integration_handlers.py`; this checkout does not contain a separate `gmail_handlers.py` module.
 
 ## 2. Supported capabilities
 
@@ -64,7 +64,7 @@ The chat plugin defines the following read-oriented tools:
 | Tool | Purpose |
 |---|---|
 | `gmail_query` | Interprets natural-language requests and searches Gmail |
-| `search_emails` | Searches for matching email messages |
+| `get_profile` | Retrieves the connected account profile |
 | `read_inbox` | Retrieves inbox messages |
 | `get_inbox_stats` | Retrieves inbox statistics |
 | `get_email` | Retrieves an individual message |
@@ -72,7 +72,9 @@ The chat plugin defines the following read-oriented tools:
 | `read_drafts` | Inspects existing drafts |
 | `list_attachments` | Lists message attachments |
 | `download_attachment` | Retrieves an attachment |
+| `get_label_stats` | Retrieves label counts/statistics |
 | `list_labels` | Lists Gmail labels |
+| `read_attachment_text` | Extracts readable text from a supported attachment |
 
 The plugin includes parsing for sender and recipient filters, subjects, dates, categories, attachments, message states, and native Gmail search operators.
 
@@ -93,7 +95,10 @@ The source also defines operations that can change mailbox state or send message
 | Mark as unread | `mark_unread` | Adds unread state | Write |
 | Archive | `archive_email` | Removes the inbox label | Write |
 | Star | `star_email` | Adds or removes the starred label | Write |
+| Update a draft | `update_draft` | Updates an existing draft | Write |
 | Move to Trash | `trash_email` | Moves a message to Trash | Destructive |
+| Delete a draft | `delete_draft` | Deletes a draft | Destructive |
+| Delete a message | `delete_email` | Permanently deletes a message | Destructive |
 
 The plugin metadata marks sending, drafting, replying, and forwarding as confirmation-requiring operations. Trash is categorized as destructive and requires confirmation. Some other modification tools do not declare confirmation requirements in their definitions.
 
@@ -149,18 +154,26 @@ The success redirect is not intended to include token values. Verify this behavi
 
 ### 3.2 Requested OAuth scopes
 
-| Scope | Purpose | Read-only suitability |
-|---|---|---|
-| `openid` | OpenID Connect identity | Compatible |
-| `https://www.googleapis.com/auth/userinfo.email` | Read the user's email identity | Compatible with identity lookup |
-| `https://www.googleapis.com/auth/gmail.readonly` | Read Gmail data | Suitable for read-only access |
-| `https://www.googleapis.com/auth/gmail.compose` | Create and manage drafts and compose messages | Broader than required for strict reading |
-| `https://www.googleapis.com/auth/gmail.modify` | Read and modify mailbox state | Broader than required for strict reading |
+The primary Gmail integration flow in `integrations/package/app/handlers/integration_handlers.py` requests the following scopes:
 
-The primary implementation requests all five scopes. The compose and modify scopes are broader than a strict read-only integration requires.
+| Scope | Capability indicated by the individual scope |
+|---|---|
+| `openid` | OpenID Connect identity |
+| `https://www.googleapis.com/auth/userinfo.email` | User email identity information |
+| `https://www.googleapis.com/auth/gmail.readonly` | Read Gmail data |
+| `https://www.googleapis.com/auth/gmail.compose` | Create and manage drafts and compose messages |
+| `https://www.googleapis.com/auth/gmail.modify` | Read and modify mailbox state |
+| `https://mail.google.com/` | Broad Gmail mailbox access; the source comment identifies this scope for permanent message deletion through `messages.delete` |
 
-!!! note "Scope reduction requires migration planning"
-    Reducing OAuth scopes may require renewed consent and reauthorization of existing connections. Verify the resulting granted scopes and token behavior rather than assuming a code change automatically narrows existing grants.
+The primary handler requests all six scopes together. The presence of `gmail.readonly` does **not** make this connection read-only: the same authorization request also asks for compose, modify, and full-mailbox access. Treat the effective request as write-capable, not as a read-only scope set.
+
+!!! note "Separate MCP OAuth flow"
+    `integrations/package/app/mcp/oauth.py` defines a separate Gmail OAuth request containing `openid`, `userinfo.email`, `gmail.readonly`, `gmail.compose`, and `gmail.modify`. That flow does not request `https://mail.google.com/`. The MCP authorization metadata separately advertises the application scopes `integrations:read` and `integrations:write`. These are distinct authorization paths; do not infer that the scope list from one flow applies to the other.
+
+The callback stores the scope string returned by Google. The scope declarations above establish what the current code requests; they do not prove which scopes were granted to every existing connection. Inspect returned grants and plan for re-consent where scope changes are required.
+
+!!! warning "Least-privilege review required"
+    Review both Gmail OAuth flows independently. A read-only scope within a broader combined request does not restrict the resulting token to read operations. The application must also deny prohibited mutations at its trusted execution boundaries.
 
 ### 3.3 User-specific token resolution
 
@@ -179,7 +192,7 @@ A global `GMAIL_REFRESH_TOKEN` fallback exists in some code paths. Until its use
 
 The routes below are documented from `integrations/package/app/handlers/integration_handlers.py`. Their effective prefix is `/api/integrations-svc`.
 
-> **Routing caveat:** The separate `gmail_handlers.py` module contains additional handlers. Confirm router registration and effective reachability in the deployed application before treating this table as an exhaustive API inventory.
+> **Route inventory boundary:** The Gmail route declarations are centralized in `integrations/package/app/handlers/integration_handlers.py`. This is a source-level route inventory; effective authentication, authorization, and deployment reachability still require runtime verification.
 
 ### 4.1 OAuth and authentication
 
@@ -321,7 +334,7 @@ The following findings are based on source inspection. They are not claims that 
 | `GMAIL-01` | Write-capable tools and endpoints are present | Enforce read-only restrictions at registration, dispatch, and API boundaries | Critical |
 | `GMAIL-02` | OAuth requests include compose and modify scopes | Establish the minimum scope set and plan reauthorization | High |
 | `GMAIL-03` | Some paths use a global refresh-token fallback | Verify user isolation and eliminate unsafe cross-account fallback | Critical |
-| `GMAIL-04` | A separate `gmail_handlers.py` contains additional handlers | Audit route registration and remove or secure duplicate paths | High |
+| `GMAIL-04` | Gmail token refresh/persistence calls the User-service HTTP path, while the current User entry point runs a RabbitMQ worker and does not start an HTTP application | Verify the token-persistence endpoint is served by a real HTTP listener or move the operation to the supported worker contract; test refresh failure handling | High |
 | `GMAIL-05` | OAuth failure paths may log provider response text | Redact sensitive response details and audit logs | High |
 | `GMAIL-06` | Some request parameters need boundary validation | Test limits, malformed inputs, and pagination | High |
 | `GMAIL-07` | Refreshed-token persistence can fail after refresh | Define safe recovery and concurrent-refresh behavior | High |
